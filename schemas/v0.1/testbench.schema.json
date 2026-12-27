@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotfab.dev/schemas/v0.1/testbench.schema.json",
+  "title": "robotfab Testbench v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "const": "robotfab/v0.1"
+    },
+    "kind": {
+      "const": "Testbench"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "description": { "type": "string" },
+        "revision": { "type": "string" },
+        "author": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schematic", "analyses"],
+      "properties": {
+        "schematic": { "type": "string", "minLength": 1 },
+        "libraries": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "models": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "stimuli": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "kind", "pos_net"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["vdc", "vpulse", "vsine", "idc", "resistor", "capacitor"]
+              },
+              "pos_net": { "type": "string", "minLength": 1 },
+              "neg_net": { "type": "string", "minLength": 1 },
+              "value": { "type": "string", "minLength": 1 },
+              "dc": { "type": "string", "minLength": 1 },
+              "pulse": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["v1", "v2", "td", "tr", "tf", "pw", "per"],
+                "properties": {
+                  "v1": { "type": "number" },
+                  "v2": { "type": "number" },
+                  "td": { "type": "string", "minLength": 1 },
+                  "tr": { "type": "string", "minLength": 1 },
+                  "tf": { "type": "string", "minLength": 1 },
+                  "pw": { "type": "string", "minLength": 1 },
+                  "per": { "type": "string", "minLength": 1 }
+                }
+              },
+              "sine": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["vo", "va", "freq"],
+                "properties": {
+                  "vo": { "type": "number" },
+                  "va": { "type": "number" },
+                  "freq": { "type": "string", "minLength": 1 },
+                  "td": { "type": "string", "minLength": 1 }
+                }
+              },
+              "rationale": { "type": "string" }
+            }
+          }
+        },
+        "analyses": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "type", "probes"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["op", "tran", "dc", "ac"]
+              },
+              "step": { "type": "string", "minLength": 1 },
+              "stop": { "type": "string", "minLength": 1 },
+              "start": { "type": "string", "minLength": 1 },
+              "source": { "type": "string", "minLength": 1 },
+              "sweep_start": { "type": "string", "minLength": 1 },
+              "sweep_stop": { "type": "string", "minLength": 1 },
+              "sweep_step": { "type": "string", "minLength": 1 },
+              "variation": {
+                "type": "string",
+                "enum": ["dec", "oct", "lin"]
+              },
+              "points": { "type": "integer", "minimum": 1 },
+              "fstart": { "type": "string", "minLength": 1 },
+              "fstop": { "type": "string", "minLength": 1 },
+              "probes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "kind", "target"],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["voltage", "current"]
+                    },
+                    "target": { "type": "string", "minLength": 1 },
+                    "unit": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "description", "analysis", "probe", "metric"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "description": { "type": "string", "minLength": 1 },
+              "analysis": { "type": "string", "minLength": 1 },
+              "probe": { "type": "string", "minLength": 1 },
+              "metric": {
+                "type": "string",
+                "enum": [
+                  "dc",
+                  "initial",
+                  "final",
+                  "mean",
+                  "min",
+                  "max",
+                  "steady_mean",
+                  "ripple_pp",
+                  "overshoot_pct",
+                  "rise_time_s"
+                ]
+              },
+              "unit": { "type": "string" },
+              "min": { "type": "number" },
+              "max": { "type": "number" },
+              "target": { "type": "number" },
+              "tolerance_pct": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

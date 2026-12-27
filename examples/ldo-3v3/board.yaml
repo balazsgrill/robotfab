@@ -1,0 +1,69 @@
+apiVersion: robotfab/v0.1
+kind: Board
+metadata:
+  name: ldo-3v3-board
+  description: 2-layer 35x25mm breakout PCB for the AMS1117-3.3 reference regulator
+  revision: r1
+  author: robotfab
+spec:
+  schematic: schematic.yaml
+  layers: 2
+  thickness_mm: 1.6
+  outline_mm:
+    width: 35.0
+    height: 25.0
+    corner_radius_mm: 2.0
+  design_rules:
+    min_trace_mm: 0.2
+    min_clearance_mm: 0.2
+    min_via_drill_mm: 0.3
+    min_via_diameter_mm: 0.6
+    min_annular_ring_mm: 0.15
+    edge_clearance_mm: 0.5
+  net_classes:
+    - name: power
+      trace_mm: 0.6
+      clearance_mm: 0.25
+      via_drill_mm: 0.4
+      via_diameter_mm: 0.8
+      nets: ["+5V_IN", "+3V3", "GND"]
+    - name: signal
+      trace_mm: 0.25
+      clearance_mm: 0.2
+      nets: ["LED_A"]
+  zones:
+    - name: bottom_gnd_pour
+      layer: B.Cu
+      net: GND
+      clearance_mm: 0.3
+      bounds_mm:
+        x: 0.5
+        y: 0.5
+        width: 34.0
+        height: 24.0
+  placements:
+    - ref: J1
+      x_mm: 4.0
+      y_mm: 12.5
+      rotation_deg: 0
+      side: top
+      locked: true
+    - ref: U1
+      x_mm: 17.5
+      y_mm: 12.5
+      rotation_deg: 0
+      side: top
+    - ref: J2
+      x_mm: 31.0
+      y_mm: 12.5
+      rotation_deg: 180
+      side: top
+      locked: true
+  keepouts:
+    - name: mounting_hole_area
+      layers: [F.Cu, B.Cu]
+      x_mm: 1.0
+      y_mm: 1.0
+      width_mm: 3.0
+      height_mm: 3.0
+      reason: Reserved for M2 corner standoff clearance

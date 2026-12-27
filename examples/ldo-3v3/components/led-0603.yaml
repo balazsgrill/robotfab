@@ -1,0 +1,53 @@
+apiVersion: robotfab/v0.1
+kind: Component
+metadata:
+  name: led-0603
+  description: 0603 SMD Indicator LED
+  revision: "1.0"
+  tags: [led, indicator, smd]
+spec:
+  category: led
+  default_value: GREEN
+  symbol:
+    kind: led
+    ref_prefix: D
+  pins:
+    - number: "1"
+      name: A
+      type: passive
+      side: left
+      description: Anode
+    - number: "2"
+      name: K
+      type: passive
+      side: right
+      description: Cathode
+  ratings:
+    max_current_ma: 20
+  footprint:
+    name: LED_0603
+    package: "0603"
+    courtyard_mm:
+      width: 3.2
+      height: 1.6
+    pads:
+      - number: "1"
+        pin: "1"
+        x_mm: -0.8
+        y_mm: 0.0
+        width_mm: 0.9
+        height_mm: 0.95
+        shape: rect
+      - number: "2"
+        pin: "2"
+        x_mm: 0.8
+        y_mm: 0.0
+        width_mm: 0.9
+        height_mm: 0.95
+        shape: rect
+  spice:
+    model_type: model
+    primitive: D
+    model_name: LED_GREEN
+    model_file: ../models/led_green.lib
+    pin_order: ["1", "2"]

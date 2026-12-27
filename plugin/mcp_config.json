@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "robotfab": {
+      "command": "robotfab",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotfab.dev/schemas/v0.1/board.schema.json",
+  "title": "robotfab Board v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "const": "robotfab/v0.1"
+    },
+    "kind": {
+      "const": "Board"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "description": { "type": "string" },
+        "revision": { "type": "string" },
+        "author": { "type": "string" }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schematic", "layers", "outline_mm", "design_rules"],
+      "properties": {
+        "schematic": { "type": "string", "minLength": 1 },
+        "layers": {
+          "type": "integer",
+          "enum": [2, 4]
+        },
+        "thickness_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "outline_mm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "corner_radius_mm": { "type": "number", "minimum": 0 }
+          }
+        },
+        "design_rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min_trace_mm", "min_clearance_mm", "min_via_drill_mm", "min_via_diameter_mm"],
+          "properties": {
+            "min_trace_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "min_clearance_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "min_via_drill_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "min_via_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "min_annular_ring_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "edge_clearance_mm": { "type": "number", "minimum": 0 }
+          }
+        },
+        "net_classes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "trace_mm", "clearance_mm"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "trace_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "clearance_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "via_drill_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "via_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "nets": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "layer", "net"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "layer": { "type": "string", "minLength": 1 },
+              "net": { "type": "string", "minLength": 1 },
+              "clearance_mm": { "type": "number", "minimum": 0 },
+              "bounds_mm": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["x", "y", "width", "height"],
+                "properties": {
+                  "x": { "type": "number" },
+                  "y": { "type": "number" },
+                  "width": { "type": "number", "exclusiveMinimum": 0 },
+                  "height": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              }
+            }
+          }
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref", "x_mm", "y_mm"],
+            "properties": {
+              "ref": { "type": "string", "pattern": "^[A-Z]+[0-9]+$" },
+              "x_mm": { "type": "number" },
+              "y_mm": { "type": "number" },
+              "rotation_deg": { "type": "number" },
+              "side": {
+                "type": "string",
+                "enum": ["top", "bottom"]
+              },
+              "locked": { "type": "boolean" }
+            }
+          }
+        },
+        "keepouts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "x_mm", "y_mm", "width_mm", "height_mm"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "layers": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "x_mm": { "type": "number" },
+              "y_mm": { "type": "number" },
+              "width_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "height_mm": { "type": "number", "exclusiveMinimum": 0 },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+* Generic Green 0603 SMD LED (~2.1-2.2V forward voltage at ~3-4mA)
+.model LED_GREEN D(IS=1e-22 N=1.9 RS=5 BV=5 IBV=10u)

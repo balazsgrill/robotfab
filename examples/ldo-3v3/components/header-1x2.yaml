@@ -1,0 +1,44 @@
+apiVersion: robotfab/v0.1
+kind: Component
+metadata:
+  name: header-1x2
+  description: 2-pin 2.54mm pitch through-hole pin header
+  revision: "1.0"
+  tags: [connector, header, tht]
+spec:
+  category: connector
+  symbol:
+    kind: connector
+    ref_prefix: J
+  pins:
+    - number: "1"
+      name: "1"
+      type: passive
+      side: right
+    - number: "2"
+      name: "2"
+      type: passive
+      side: right
+  footprint:
+    name: HDR_1x2_P2.54
+    package: THT-1x2-2.54mm
+    courtyard_mm:
+      width: 3.6
+      height: 6.2
+    pads:
+      - number: "1"
+        pin: "1"
+        x_mm: 0.0
+        y_mm: -1.27
+        width_mm: 1.7
+        height_mm: 1.7
+        shape: rect
+        drill_mm: 1.0
+      - number: "2"
+        pin: "2"
+        x_mm: 0.0
+        y_mm: 1.27
+        width_mm: 1.7
+        height_mm: 1.7
+        shape: round
+        drill_mm: 1.0

@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robotfab.dev/schemas/v0.1/schematic.schema.json",
+  "title": "robotfab Schematic v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "const": "robotfab/v0.1"
+    },
+    "kind": {
+      "const": "Schematic"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "description": { "type": "string" },
+        "revision": { "type": "string" },
+        "author": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["components", "nets"],
+      "properties": {
+        "libraries": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "power_rails": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["net", "voltage"],
+            "properties": {
+              "net": { "type": "string", "minLength": 1 },
+              "voltage": { "type": "number" },
+              "max_current_ma": { "type": "number", "minimum": 0 },
+              "external": { "type": "boolean" },
+              "rationale": { "type": "string" }
+            }
+          }
+        },
+        "components": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref", "component"],
+            "properties": {
+              "ref": {
+                "type": "string",
+                "pattern": "^[A-Z]+[0-9]+$"
+              },
+              "component": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": { "type": "string" },
+              "mpn": { "type": "string" },
+              "dnp": { "type": "boolean" },
+              "group": { "type": "string" },
+              "no_connect": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "rationale": { "type": "string" }
+            }
+          }
+        },
+        "nets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "connections"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "class": {
+                "type": "string",
+                "enum": ["signal", "power", "ground", "analog", "clock", "differential"]
+              },
+              "voltage": { "type": "number" },
+              "external": { "type": "boolean" },
+              "connections": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]+[0-9]+\\.[A-Za-z0-9_+-]+$"
+                }
+              },
+              "rationale": { "type": "string" }
+            }
+          }
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "description"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "description": { "type": "string", "minLength": 1 },
+              "net": { "type": "string" },
+              "metric": { "type": "string" },
+              "min": { "type": "number" },
+              "max": { "type": "number" },
+              "target": { "type": "number" },
+              "unit": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

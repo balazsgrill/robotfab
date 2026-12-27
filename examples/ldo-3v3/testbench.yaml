@@ -1,0 +1,103 @@
+apiVersion: robotfab/v0.1
+kind: Testbench
+metadata:
+  name: ldo-3v3-verify
+  description: DC operating point and startup transient verification for the 5V-to-3.3V AMS1117 LDO module
+  revision: r1
+  author: robotfab
+  tags: [verification, spice, ldo, power]
+spec:
+  schematic: schematic.yaml
+  stimuli:
+    - name: IN
+      kind: vpulse
+      pos_net: "+5V_IN"
+      neg_net: GND
+      dc: "5"
+      pulse:
+        v1: 0
+        v2: 5
+        td: "0"
+        tr: 200u
+        tf: 200u
+        pw: 100m
+        per: 200m
+      rationale: Supplies 5V during DC operating point and ramps 0V to 5V over 200us during startup transient.
+    - name: LOAD
+      kind: resistor
+      pos_net: "+3V3"
+      neg_net: GND
+      value: 33R
+      rationale: Nominal 100mA resistive load on the regulated 3.3V output rail.
+  analyses:
+    - id: dc_op
+      type: op
+      probes:
+        - name: v_in
+          kind: voltage
+          target: "+5V_IN"
+        - name: v_3v3
+          kind: voltage
+          target: "+3V3"
+        - name: i_led
+          kind: current
+          target: R1
+          unit: mA
+        - name: i_load
+          kind: current
+          target: LOAD
+          unit: mA
+    - id: startup
+      type: tran
+      step: 50u
+      stop: 5m
+      probes:
+        - name: v_in
+          kind: voltage
+          target: "+5V_IN"
+        - name: v_3v3
+          kind: voltage
+          target: "+3V3"
+        - name: i_led
+          kind: current
+          target: R1
+          unit: mA
+  checks:
+    - id: VOUT_DC
+      description: Regulated DC output voltage must stay within ±2% of 3.3V at nominal 5V input and 100mA load.
+      analysis: dc_op
+      probe: v_3v3
+      metric: dc
+      unit: V
+      min: 3.23
+      max: 3.37
+    - id: LED_CURRENT_DC
+      description: Power indicator LED forward current should stay between 3.0mA and 5.0mA.
+      analysis: dc_op
+      probe: i_led
+      metric: dc
+      unit: mA
+      min: 3.0
+      max: 5.0
+    - id: VOUT_TRAN_FINAL
+      description: Regulated output voltage settles within ±2% of 3.3V after startup.
+      analysis: startup
+      probe: v_3v3
+      metric: final
+      unit: V
+      min: 3.23
+      max: 3.37
+    - id: VOUT_RIPPLE
+      description: Steady-state peak-to-peak ripple remains under 50mV.
+      analysis: startup
+      probe: v_3v3
+      metric: ripple_pp
+      unit: mV
+      max: 50
+    - id: VOUT_OVERSHOOT
+      description: Startup voltage overshoot remains under 5%.
+      analysis: startup
+      probe: v_3v3
+      metric: overshoot_pct
+      unit: "%"
+      max: 5

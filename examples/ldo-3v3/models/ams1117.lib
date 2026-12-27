@@ -1,0 +1,14 @@
+* Behavioral AMS1117-3.3 1A LDO Voltage Regulator
+* Pin order: vin gnd vout
+.subckt AMS1117_3V3 vin gnd vout
+R_vin_in vin gnd 100k
+I_q vin gnd DC 5m
+* Ideal regulated voltage with 1.1V dropout floor
+B_ref ref gnd V = min(3.3, max(0, v(vin,gnd) - 1.1))
+* Dominant internal pole (~150us time constant) for smooth startup transient
+R_pole ref filt 1k
+C_pole filt gnd 150n
+* Buffered output stage with 50mOhm output impedance
+B_buf int gnd V = v(filt,gnd)
+R_out int vout 0.05
+.ends AMS1117_3V3
