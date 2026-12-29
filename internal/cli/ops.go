@@ -11,6 +11,7 @@ import (
 	"github.com/robotfab/robotfab/internal/diag"
 	"github.com/robotfab/robotfab/internal/erc"
 	"github.com/robotfab/robotfab/internal/fab"
+	"github.com/robotfab/robotfab/internal/mech"
 	"github.com/robotfab/robotfab/internal/model"
 	"github.com/robotfab/robotfab/internal/pcb"
 	"github.com/robotfab/robotfab/internal/render"
@@ -425,6 +426,18 @@ func PCBExport(boardPath, outDir, sesPath string) (diag.Envelope, error) {
 				return diag.Envelope{}, err
 			}
 			artifacts = append(artifacts, fabArts...)
+
+			mechSum, mechArts, err := mech.ExportAll(rb, outDir)
+			if err != nil {
+				return diag.Envelope{}, err
+			}
+			artifacts = append(artifacts, mechArts...)
+			mechSVG := render.RenderMechanicalDrawingSVG(rb, mechSum)
+			mechSVGPath := filepath.Join(outDir, "mech", "mechanical_drawing.svg")
+			if err := writeFileMkdir(mechSVGPath, []byte(mechSVG)); err != nil {
+				return diag.Envelope{}, err
+			}
+			artifacts = append(artifacts, diag.Artifact{Kind: "mech_drawing_svg", Path: mechSVGPath})
 		}
 	}
 	errs, warns, _ := diag.Counts(drcDiags)
@@ -443,6 +456,39 @@ func PCBExport(boardPath, outDir, sesPath string) (diag.Envelope, error) {
 		Version:     model.Version,
 		Diagnostics: nonNilDiags(all),
 		Data:        data,
+		Artifacts:   artifacts,
+	}, nil
+}
+
+// PCBMech generates 3D STL meshes (board, mounting screws, components, openings,
+// full assembly), dimensions.json, enclosure_guide.md, and mechanical_drawing.svg.
+func PCBMech(boardPath, outDir string) (diag.Envelope, error) {
+	rb, _, all, err := computeBoard(boardPath, "")
+	if err != nil {
+		return diag.Envelope{}, err
+	}
+	var (
+		artifacts []diag.Artifact
+		mechSum   *model.MechanicalSummary
+	)
+	if rb != nil && outDir != "" {
+		mechSum, artifacts, err = mech.ExportAll(rb, outDir)
+		if err != nil {
+			return diag.Envelope{}, err
+		}
+		mechSVG := render.RenderMechanicalDrawingSVG(rb, mechSum)
+		mechSVGPath := filepath.Join(outDir, "mech", "mechanical_drawing.svg")
+		if err := writeFileMkdir(mechSVGPath, []byte(mechSVG)); err != nil {
+			return diag.Envelope{}, err
+		}
+		artifacts = append(artifacts, diag.Artifact{Kind: "mech_drawing_svg", Path: mechSVGPath})
+	}
+	return diag.Envelope{
+		OK:          rb != nil && mechSum != nil && !diag.HasErrors(all),
+		Command:     "pcb mech",
+		Version:     model.Version,
+		Diagnostics: nonNilDiags(all),
+		Data:        mechSum,
 		Artifacts:   artifacts,
 	}, nil
 }
@@ -684,7 +730,11 @@ func ProjectBuildWithOptions(path string, libDirs []string, outDir string, testb
 			}
 		}
 
-		// Optional M4 artifacts.
+		// Optional M4 & Mechanical/STL artifacts.
+		var (
+			mechSum *model.MechanicalSummary
+			mechSVG string
+		)
 		if rb != nil {
 			pcbArts, err := writePCBArtifacts(rb, drcDiags, outDir)
 			if err != nil {
@@ -701,6 +751,18 @@ func ProjectBuildWithOptions(path string, libDirs []string, outDir string, testb
 				}
 				artifacts = append(artifacts, fabArts...)
 			}
+			mechArts := []diag.Artifact{}
+			mechSum, mechArts, err = mech.ExportAll(rb, outDir)
+			if err != nil {
+				return diag.Envelope{}, err
+			}
+			artifacts = append(artifacts, mechArts...)
+			mechSVG = render.RenderMechanicalDrawingSVG(rb, mechSum)
+			mechSVGPath := filepath.Join(outDir, "mech", "mechanical_drawing.svg")
+			if err := writeFileMkdir(mechSVGPath, []byte(mechSVG)); err != nil {
+				return diag.Envelope{}, err
+			}
+			artifacts = append(artifacts, diag.Artifact{Kind: "mech_drawing_svg", Path: mechSVGPath})
 		}
 
 		// schematic.svg
@@ -724,6 +786,8 @@ func ProjectBuildWithOptions(path string, libDirs []string, outDir string, testb
 			PCBSVG:       pcbSVG,
 			PCBTopSVG:    pcbTop,
 			PCBBottomSVG: pcbBot,
+			MechSummary:  mechSum,
+			MechSVG:      mechSVG,
 		}
 		mdPath := filepath.Join(outDir, "review.md")
 		if err := writeFileMkdir(mdPath, []byte(review.GenerateMarkdown(bundleIn))); err != nil {

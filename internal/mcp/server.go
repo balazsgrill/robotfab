@@ -278,6 +278,18 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
+			"name":        "pcb_mech",
+			"description": "Generate physical enclosure documentation and 3D ASCII STL meshes (board with mounting holes, screws/standoffs, components, enclosure cutout volumes, combined assembly) plus mechanical_drawing.svg.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"path", "out_dir"},
+				"properties": map[string]any{
+					"path":    map[string]any{"type": "string", "description": "Path to the Board YAML manifest"},
+					"out_dir": map[string]any{"type": "string", "description": "Output directory for mech/ STLs and docs"},
+				},
+			},
+		},
+		{
 			"name":        "project_build",
 			"description": "Run the unified schematic + optional SPICE + optional PCB build pipeline and generate the complete human review bundle.",
 			"inputSchema": map[string]any{
@@ -406,6 +418,13 @@ func callTool(name string, args map[string]any) map[string]any {
 			return toolErr("missing required arguments: path and out_dir")
 		}
 		res, err = cli.PCBExport(p, out, str("ses"))
+
+	case "pcb_mech":
+		p, out := str("path"), str("out_dir")
+		if p == "" || out == "" {
+			return toolErr("missing required arguments: path and out_dir")
+		}
+		res, err = cli.PCBMech(p, out)
 
 	case "project_build":
 		p, out := str("path"), str("out_dir")

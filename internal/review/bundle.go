@@ -24,6 +24,8 @@ type BundleInput struct {
 	PCBSVG       string
 	PCBTopSVG    string
 	PCBBottomSVG string
+	MechSummary  *model.MechanicalSummary
+	MechSVG      string
 }
 
 // GenerateMarkdown renders a deterministic Git-friendly Markdown review report.
@@ -162,6 +164,33 @@ func GenerateMarkdown(in BundleInput) string {
 		}
 		if in.PCBBottomSVG != "" {
 			b.WriteString("### PCB Bottom Layer (`B.Cu`)\n\n![PCB Bottom](pcb/pcb_b_cu.svg)\n\n")
+		}
+	}
+
+	if in.MechSummary != nil {
+		ms := in.MechSummary
+		b.WriteString("## Mechanical & Enclosure Documentation\n\n")
+		fmt.Fprintf(&b, "- **PCB Envelope:** `%.2f × %.2f × %.2f mm` (`%.2f mm` total Z-height)\n", ms.BoardWidthMM, ms.BoardHeightMM, ms.BoardThickMM, ms.TotalHeightMM)
+		fmt.Fprintf(&b, "- **Mounting Holes:** %d\n", len(ms.MountingHoles))
+		fmt.Fprintf(&b, "- **Enclosure Openings:** %d\n\n", len(ms.Openings))
+		if in.MechSVG != "" {
+			b.WriteString("![Mechanical Drawing](mech/mechanical_drawing.svg)\n\n")
+		}
+		if len(ms.Openings) > 0 {
+			b.WriteString("| Ref | Kind | Face | Center (X, Y, Z mm) | Size (mm) | Clearance (mm) |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | ---: |\n")
+			for _, op := range ms.Openings {
+				fmt.Fprintf(&b, "| `%s` | %s | %s | (%.2f, %.2f, %.2f) | %.2f × %.2f | %.2f |\n",
+					op.Ref, op.Kind, op.Face, op.CenterXMM, op.CenterYMM, op.CenterZMM, op.WidthMM, op.HeightMM, op.ClearanceMM)
+			}
+			b.WriteByte('\n')
+		}
+		if len(ms.STLFiles) > 0 {
+			b.WriteString("### 3D STL Files\n\n")
+			for _, s := range ms.STLFiles {
+				fmt.Fprintf(&b, "- `%s` (%d tris) — %s\n", s.Path, s.Triangles, s.Description)
+			}
+			b.WriteByte('\n')
 		}
 	}
 
@@ -350,6 +379,33 @@ footer { text-align: center; color: #64748B; font-size: 0.82rem; margin-top: 12p
 				b.WriteString(`<div class="svg-wrap">` + in.PCBBottomSVG + `</div>`)
 			}
 			b.WriteString(`</div>`)
+		}
+		b.WriteString("</section>\n")
+	}
+
+	if in.MechSummary != nil {
+		ms := in.MechSummary
+		b.WriteString("<section><h2>Mechanical &amp; Enclosure Documentation</h2>")
+		fmt.Fprintf(&b, "<p class=\"sub\" style=\"margin-bottom:12px\">PCB: %.2f × %.2f × %.2f mm  |  Total Z-height: %.2f mm  |  %d mounting hole(s)  |  %d enclosure opening(s)</p>",
+			ms.BoardWidthMM, ms.BoardHeightMM, ms.BoardThickMM, ms.TotalHeightMM, len(ms.MountingHoles), len(ms.Openings))
+		if in.MechSVG != "" {
+			b.WriteString(`<div class="svg-wrap" style="margin-bottom:14px">` + in.MechSVG + `</div>`)
+		}
+		if len(ms.Openings) > 0 {
+			b.WriteString("<table><thead><tr><th>Ref</th><th>Kind</th><th>Face</th><th>Center (X, Y, Z mm)</th><th>Size (mm)</th><th>Clearance (mm)</th></tr></thead><tbody>")
+			for _, op := range ms.Openings {
+				fmt.Fprintf(&b, "<tr><td><code>%s</code></td><td>%s</td><td>%s</td><td>(%.2f, %.2f, %.2f)</td><td>%.2f × %.2f</td><td>%.2f</td></tr>",
+					html.EscapeString(op.Ref), html.EscapeString(op.Kind), html.EscapeString(op.Face),
+					op.CenterXMM, op.CenterYMM, op.CenterZMM, op.WidthMM, op.HeightMM, op.ClearanceMM)
+			}
+			b.WriteString("</tbody></table>")
+		}
+		if len(ms.STLFiles) > 0 {
+			b.WriteString("<h3 style=\"margin:14px 0 6px;font-size:0.95rem\">3D STL Files</h3><ul>")
+			for _, s := range ms.STLFiles {
+				fmt.Fprintf(&b, "<li><code>%s</code> (%d tris) — %s</li>", html.EscapeString(s.Path), s.Triangles, html.EscapeString(s.Description))
+			}
+			b.WriteString("</ul>")
 		}
 		b.WriteString("</section>\n")
 	}

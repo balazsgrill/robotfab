@@ -56,7 +56,7 @@ cd examples/ldo-3v3
 agy
 ```
 
-Inside `agy`, run `/mcp` to confirm the `robotfab` server is connected with all 11 tools. Then ask the agent to inspect or refine the design in plain language, for example:
+Inside `agy`, run `/mcp` to confirm the `robotfab` server is connected with all 12 tools. Then ask the agent to inspect or refine the design in plain language, for example:
 
 - *"Inspect `examples/ldo-3v3` and summarize the schematic, simulation margins, and PCB layout."*
 - *"Move `U1` closer to `J1`, widen the `power` net class trace to `0.8mm` in `examples/ldo-3v3/board.yaml`, re-run DRC, and rebuild `build/ldo-3v3`."*
@@ -107,6 +107,7 @@ Generated artifacts in `build/ldo-3v3/`:
 - `pcb/` — `board_layout.json`, `drc.json`, Specctra `.dsn`, and composite/`F.Cu`/`B.Cu` PCB SVGs
 - `gerbers/` — RS-274X copper, solder mask, silkscreen, and outline Gerbers plus Excellon `.drl` drill file
 - `fab/` — JLCPCB-compatible `cpl.csv`, `bom.csv`, and `checklist.md`
+- `mech/` — 3D ASCII STL meshes (`board`, `mounting-screws`, `components`, `openings`, `assembly`), `dimensions.json`, `enclosure_guide.md`, and `mechanical_drawing.svg`
 
 All outputs are bit-for-bit reproducible across runs.
 
@@ -123,8 +124,9 @@ All outputs are bit-for-bit reproducible across runs.
 | `robotfab sim netlist <testbench.yaml> [--out <deck.cir>]` | Generate a self-contained deterministic `ngspice` deck |
 | `robotfab sim run <testbench.yaml> [--out-dir <dir>] [--ngspice <bin>]` | Run headless `ngspice`, evaluate assertion margins, and plot waveform SVGs |
 | `robotfab pcb layout <board.yaml> [--out-dir <dir>] [--ses <file.ses>]` | Place, route (or import SES), run DRC, and emit layout JSON/DSN/SVGs |
-| `robotfab pcb drc <board.yaml>` | Run deterministic geometric & connectivity DRC (`DRC001`–`DRC009`) |
-| `robotfab pcb export <board.yaml> --out-dir <dir> [--ses <file.ses>]` | Export RS-274X Gerbers, Excellon drill, CPL, BOM, checklist, and PCB SVGs |
+| `robotfab pcb drc <board.yaml>` | Run deterministic geometric & connectivity DRC (`DRC001`–`DRC012`) |
+| `robotfab pcb export <board.yaml> --out-dir <dir> [--ses <file.ses>]` | Export RS-274X Gerbers, Excellon drill, CPL, BOM, checklist, PCB SVGs, and `mech/` STLs |
+| `robotfab pcb mech <board.yaml> --out-dir <dir>` | Generate 3D ASCII STL meshes, `dimensions.json`, `enclosure_guide.md`, and `mechanical_drawing.svg` |
 | `robotfab build <schematic.yaml> [--lib <dir>]... [--testbench <tb.yaml>] [--board <board.yaml>] --out-dir <dir>` | Generate the unified end-to-end artifact and human review bundle |
 | `robotfab mcp` | Start the JSON-RPC 2.0 MCP server over stdio |
 
@@ -133,7 +135,7 @@ Exit codes: `0` (ok), `1` (validation/ERC/simulation/DRC errors), `2` (usage or 
 
 ## MCP Tools
 
-`robotfab mcp` exposes 11 tools over stdio:
+`robotfab mcp` exposes 12 tools over stdio:
 
 - `validate_schema`
 - `component_inspect`
@@ -145,4 +147,5 @@ Exit codes: `0` (ok), `1` (validation/ERC/simulation/DRC errors), `2` (usage or 
 - `pcb_layout`
 - `pcb_drc`
 - `pcb_export`
+- `pcb_mech`
 - `project_build`

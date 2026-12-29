@@ -40,9 +40,9 @@ func LoadBoard(path string) (*model.Board, []diag.Diagnostic, error) {
 	return &b, diags, nil
 }
 
-// Place applies explicit Board placement constraints and deterministically
-// places remaining components using net-centroid spiraling while respecting
-// courtyards, board edges, and keepouts.
+// Place applies explicit Board placement constraints, resolves default M3 corner
+// mounting holes, propagates net voltages & mechanical metadata, and
+// deterministically auto-places remaining components.
 func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*model.Component, source string) (*model.RoutedBoard, []diag.Diagnostic) {
 	var diags []diag.Diagnostic
 
@@ -54,19 +54,81 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 	if board.Spec.DesignRules.EdgeClearanceMM != nil {
 		edgeClr = *board.Spec.DesignRules.EdgeClearanceMM
 	}
+	bw, bh := board.Spec.OutlineMM.Width, board.Spec.OutlineMM.Height
+
+	// Collect net voltages from schematic rails/nets and board net_classes.
+	netVoltages := make(map[string]float64)
+	for _, r := range nl.PowerRails {
+		netVoltages[r.Net] = r.Voltage
+	}
+	for _, n := range nl.Nets {
+		if n.Voltage != nil {
+			netVoltages[n.Name] = *n.Voltage
+		}
+	}
+	for _, nc := range board.Spec.NetClasses {
+		if nc.VoltageV != nil {
+			for _, netName := range nc.Nets {
+				if cur, ok := netVoltages[netName]; !ok || math.Abs(*nc.VoltageV) > math.Abs(cur) {
+					netVoltages[netName] = *nc.VoltageV
+				}
+			}
+		}
+	}
+
+	// Default GND pour enabled unless explicitly disabled.
+	zones := append([]model.ZoneSpec(nil), board.Spec.Zones...)
+	wantGNDPour := true
+	if board.Spec.GNDPour != nil {
+		wantGNDPour = *board.Spec.GNDPour
+	}
+	hasGNDNet := false
+	for _, n := range nl.Nets {
+		if n.Class == "ground" || n.Name == "GND" {
+			hasGNDNet = true
+			break
+		}
+	}
+	hasGNDZone := false
+	for _, z := range zones {
+		if z.Net == "GND" {
+			hasGNDZone = true
+			break
+		}
+	}
+	if wantGNDPour && hasGNDNet && !hasGNDZone {
+		zones = append(zones, model.ZoneSpec{
+			Name:        "auto_b_cu_gnd_pour",
+			Layer:       "B.Cu",
+			Net:         "GND",
+			ClearanceMM: floatPtr(0.3),
+			BoundsMM: &model.BoundsSpec{
+				X:      edgeClr,
+				Y:      edgeClr,
+				Width:  math.Max(1.0, bw-2*edgeClr),
+				Height: math.Max(1.0, bh-2*edgeClr),
+			},
+		})
+	}
+
+	mountingHoles := resolveMountingHoles(board.Spec.MountingHoles, bw, bh)
 
 	rb := &model.RoutedBoard{
-		SchemaVersion: model.APIVersion,
-		Metadata:      board.Metadata,
-		Layers:        board.Spec.Layers,
-		ThicknessMM:   thickness,
-		Outline:       board.Spec.OutlineMM,
-		DesignRules:   board.Spec.DesignRules,
-		NetClasses:    append([]model.NetClassSpec(nil), board.Spec.NetClasses...),
-		Zones:         append([]model.ZoneSpec(nil), board.Spec.Zones...),
-		Keepouts:      append([]model.KeepoutSpec(nil), board.Spec.Keepouts...),
-		Tracks:        []model.TrackSegment{},
-		Vias:          []model.Via{},
+		SchemaVersion:      model.APIVersion,
+		Metadata:           board.Metadata,
+		Layers:             board.Spec.Layers,
+		ThicknessMM:        thickness,
+		DesignDate:         board.Spec.DesignDate,
+		AssemblyPreference: board.Spec.AssemblyPreference,
+		Outline:            board.Spec.OutlineMM,
+		DesignRules:        board.Spec.DesignRules,
+		NetClasses:         append([]model.NetClassSpec(nil), board.Spec.NetClasses...),
+		NetVoltages:        netVoltages,
+		Zones:              zones,
+		Keepouts:           append([]model.KeepoutSpec(nil), board.Spec.Keepouts...),
+		MountingHoles:      mountingHoles,
+		Tracks:             []model.TrackSegment{},
+		Vias:               []model.Via{},
 	}
 
 	explicit := make(map[string]model.PlacementSpec, len(board.Spec.Placements))
@@ -79,7 +141,6 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 		return instances[i].Ref < instances[j].Ref
 	})
 
-	// Build net -> class lookup to ignore GND when computing connectivity centroid.
 	netClass := make(map[string]string, len(nl.Nets))
 	for _, n := range nl.Nets {
 		netClass[n.Name] = n.Class
@@ -121,13 +182,11 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 		stepMM       = 0.5
 		courtyardGap = 0.8
 	)
-	bw, bh := board.Spec.OutlineMM.Width, board.Spec.OutlineMM.Height
 
 	for _, inst := range unplaced {
 		def := comps[inst.Component]
 		cy := effectiveCourtyard(def)
 
-		// Compute centroid of already-placed neighbors sharing non-ground nets.
 		sumX, sumY, count := 0.0, 0.0, 0
 		myNets := make(map[string]bool)
 		for _, pin := range inst.Pins {
@@ -167,7 +226,7 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 					}
 					cx := round4(ax + float64(dx)*stepMM)
 					cyPos := round4(ay + float64(dy)*stepMM)
-					if canPlaceAt(cx, cyPos, cy.Width, cy.Height, "top", bw, bh, edgeClr, courtyardGap, rb.Keepouts, placedByRef) {
+					if canPlaceAt(cx, cyPos, cy.Width, cy.Height, "top", bw, bh, edgeClr, courtyardGap, rb.Keepouts, rb.MountingHoles, placedByRef) {
 						chosenX, chosenY, found = cx, cyPos, true
 						break
 					}
@@ -179,7 +238,7 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 			diags = append(diags, diag.Diagnostic{
 				Code:     "PCB003",
 				Severity: diag.SeverityError,
-				Message:  fmt.Sprintf("could not auto-place component %s (%s) without courtyard/keepout overlap", inst.Ref, inst.Component),
+				Message:  fmt.Sprintf("could not auto-place component %s (%s) without courtyard/keepout/mounting-hole overlap", inst.Ref, inst.Component),
 				Location: diag.Location{File: source, Component: inst.Ref},
 			})
 		}
@@ -220,6 +279,83 @@ func Place(board *model.Board, nl *model.CompiledNetlist, comps map[string]*mode
 	return rb, diags
 }
 
+func resolveMountingHoles(spec *model.MountingHolesSpec, bw, bh float64) []model.BoardMountingHole {
+	if spec != nil && spec.Enabled != nil && !*spec.Enabled {
+		return nil
+	}
+	if spec != nil && len(spec.Custom) > 0 {
+		var out []model.BoardMountingHole
+		for i, ch := range spec.Custom {
+			clr := ch.DrillMM + 2.6
+			if ch.ClearanceMM != nil && *ch.ClearanceMM > 0 {
+				clr = *ch.ClearanceMM
+			}
+			plated := false
+			if spec.Plated != nil {
+				plated = *spec.Plated
+			}
+			out = append(out, model.BoardMountingHole{
+				Name:        fmt.Sprintf("MH%d", i+1),
+				Size:        "CUSTOM",
+				XMM:         round4(ch.XMM),
+				YMM:         round4(ch.YMM),
+				DrillMM:     round4(ch.DrillMM),
+				ClearanceMM: round4(clr),
+				Plated:      plated,
+			})
+		}
+		return out
+	}
+
+	// Default: 4 corner M3 mounting holes unless board is too small.
+	if bw < 14.0 || bh < 14.0 {
+		return nil
+	}
+	size := "M3"
+	drill, clr, inset := 3.2, 6.0, 3.5
+	plated := false
+	if spec != nil {
+		if spec.Size != "" {
+			size = spec.Size
+		}
+		switch size {
+		case "M2":
+			drill, clr, inset = 2.2, 4.4, 2.8
+		case "M2.5":
+			drill, clr, inset = 2.7, 5.2, 3.2
+		}
+		if spec.InsetMM != nil && *spec.InsetMM > 0 {
+			inset = *spec.InsetMM
+		}
+		if spec.Plated != nil {
+			plated = *spec.Plated
+		}
+	}
+
+	corners := []struct {
+		name string
+		x, y float64
+	}{
+		{"MH1_BL", inset, inset},
+		{"MH2_BR", bw - inset, inset},
+		{"MH3_TL", inset, bh - inset},
+		{"MH4_TR", bw - inset, bh - inset},
+	}
+	out := make([]model.BoardMountingHole, 0, len(corners))
+	for _, c := range corners {
+		out = append(out, model.BoardMountingHole{
+			Name:        c.name,
+			Size:        size,
+			XMM:         round4(c.x),
+			YMM:         round4(c.y),
+			DrillMM:     round4(drill),
+			ClearanceMM: round4(clr),
+			Plated:      plated,
+		})
+	}
+	return out
+}
+
 func effectiveCourtyard(def *model.Component) model.CourtyardSpec {
 	if def.Spec.Footprint.CourtyardMM != nil {
 		return *def.Spec.Footprint.CourtyardMM
@@ -258,10 +394,13 @@ func buildPlacedFootprint(inst model.CompiledInstance, def *model.Component, x, 
 	}
 
 	pinNet := make(map[string]string, len(inst.Pins))
+	pinLogicalName := make(map[string]string, len(inst.Pins))
 	for _, p := range inst.Pins {
 		pinNet[p.Number] = p.Net
+		pinLogicalName[p.Number] = p.Name
 	}
 
+	pinNames := make(map[string]string)
 	pads := make([]model.BoardPad, 0, len(def.Spec.Footprint.Pads))
 	for _, pad := range def.Spec.Footprint.Pads {
 		lx, ly := pad.XMM, pad.YMM
@@ -281,10 +420,18 @@ func buildPlacedFootprint(inst model.CompiledInstance, def *model.Component, x, 
 		} else if side == "bottom" {
 			layer = "B.Cu"
 		}
+		netName := pinNet[pad.Pin]
+		label := netName
+		if label == "" {
+			label = pinLogicalName[pad.Pin]
+		}
+		if label != "" {
+			pinNames[pad.Number] = label
+		}
 		pads = append(pads, model.BoardPad{
 			Number:      pad.Number,
 			Pin:         pad.Pin,
-			Net:         pinNet[pad.Pin],
+			Net:         netName,
 			XMM:         px,
 			YMM:         py,
 			WidthMM:     round4(pw),
@@ -302,6 +449,8 @@ func buildPlacedFootprint(inst model.CompiledInstance, def *model.Component, x, 
 	return model.PlacedFootprint{
 		Ref:         inst.Ref,
 		Component:   inst.Component,
+		Category:    def.Spec.Category,
+		SymbolKind:  def.Spec.Symbol.Kind,
 		Value:       inst.Value,
 		Footprint:   inst.Footprint,
 		MPN:         inst.MPN,
@@ -312,11 +461,13 @@ func buildPlacedFootprint(inst model.CompiledInstance, def *model.Component, x, 
 		Side:        side,
 		Locked:      locked,
 		CourtyardMM: model.CourtyardSpec{Width: round4(ctW), Height: round4(ctH)},
+		PinNames:    pinNames,
+		Mechanical:  def.Spec.Mechanical,
 		Pads:        pads,
 	}
 }
 
-func canPlaceAt(cx, cy, w, h float64, side string, bw, bh, edgeClr, gap float64, keepouts []model.KeepoutSpec, placed map[string]model.PlacedFootprint) bool {
+func canPlaceAt(cx, cy, w, h float64, side string, bw, bh, edgeClr, gap float64, keepouts []model.KeepoutSpec, holes []model.BoardMountingHole, placed map[string]model.PlacedFootprint) bool {
 	x1, y1 := cx-w/2, cy-h/2
 	x2, y2 := cx+w/2, cy+h/2
 	if x1 < edgeClr-eps || y1 < edgeClr-eps || x2 > bw-edgeClr+eps || y2 > bh-edgeClr+eps {
@@ -331,6 +482,11 @@ func canPlaceAt(cx, cy, w, h float64, side string, bw, bh, edgeClr, gap float64,
 			continue
 		}
 		if rectOverlap(x1, y1, x2, y2, ko.XMM, ko.YMM, ko.XMM+ko.WidthMM, ko.YMM+ko.HeightMM) {
+			return false
+		}
+	}
+	for _, mh := range holes {
+		if distPtToRect(mh.XMM, mh.YMM, cx, cy, w, h) < mh.ClearanceMM/2+0.2 {
 			return false
 		}
 	}
@@ -360,3 +516,5 @@ func absInt(x int) int {
 	}
 	return x
 }
+
+func floatPtr(v float64) *float64 { return &v }

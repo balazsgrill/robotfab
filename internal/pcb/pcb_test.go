@@ -43,6 +43,12 @@ func TestLDOPlaceRouteDRCAndDeterminism(t *testing.T) {
 	if len(drc1) != 0 {
 		t.Fatalf("expected 0 DRC diagnostics on examples/ldo-3v3, got %+v", drc1)
 	}
+	if len(rb1.MountingHoles) != 4 || rb1.MountingHoles[0].Size != "M3" {
+		t.Fatalf("expected 4 default M3 corner mounting holes, got %+v", rb1.MountingHoles)
+	}
+	if len(rb1.CopperPours) == 0 {
+		t.Fatal("expected generated cleared GND copper pour rectangles")
+	}
 
 	// Verify determinism.
 	rb2, _ := Place(b, nl, comps, boardPath)
@@ -127,5 +133,55 @@ func TestDRCAllRulesTriggered(t *testing.T) {
 		if !hasCode(diags, code) {
 			t.Errorf("expected %s in %+v", code, diags)
 		}
+	}
+}
+
+func TestHighVoltageIsolationAndPourSeparation(t *testing.T) {
+	edge := 0.5
+	rb := &model.RoutedBoard{
+		Metadata:    model.Metadata{Name: "hv-test"},
+		Layers:      2,
+		Outline:     model.OutlineSpec{Width: 30, Height: 20},
+		DesignRules: model.DesignRulesSpec{MinTraceMM: 0.25, MinClearanceMM: 0.2, MinViaDrillMM: 0.3, MinViaDiameterMM: 0.6, EdgeClearanceMM: &edge},
+		NetVoltages: map[string]float64{"MAINS_L": 230.0, "GND": 0.0},
+		Zones: []model.ZoneSpec{
+			{Name: "gnd_pour", Layer: "B.Cu", Net: "GND", ClearanceMM: floatPtr(0.3)},
+		},
+		Footprints: []model.PlacedFootprint{
+			{
+				Ref: "J1", XMM: 10, YMM: 10, Side: "top", Category: "connector",
+				CourtyardMM: model.CourtyardSpec{Width: 4, Height: 4},
+				Pads: []model.BoardPad{
+					{Number: "1", Net: "MAINS_L", XMM: 10, YMM: 10, WidthMM: 1.5, HeightMM: 1.5, Shape: "rect", Layer: "*.Cu", ThroughHole: true},
+					{Number: "2", Net: "GND", XMM: 11.2, YMM: 10, WidthMM: 1.5, HeightMM: 1.5, Shape: "rect", Layer: "*.Cu", ThroughHole: true},
+				},
+			},
+		},
+	}
+	GenerateCopperPours(rb)
+	ComputeHVIsolationBoxes(rb)
+
+	if len(rb.HVIsolationBoxes) != 1 || rb.HVIsolationBoxes[0].ClearanceMM < 2.5 {
+		t.Fatalf("expected HV isolation box >= 2.5mm clearance, got %+v", rb.HVIsolationBoxes)
+	}
+	// Every B.Cu GND pour rect must keep at least hvClearanceMM(230) away from MAINS_L pad.
+	hvClr := hvClearanceMM(230.0)
+	for _, r := range rb.CopperPours {
+		cx, cy := (r.X1MM+r.X2MM)/2, (r.Y1MM+r.Y2MM)/2
+		if distPtToRect(cx, cy, 10, 10, 1.5, 1.5) < hvClr-0.25 {
+			t.Fatalf("pour rect %+v violates HV clearance %.2fmm around MAINS_L", r, hvClr)
+		}
+	}
+	// DRC must flag DRC010 because GND pad is too close to 230V MAINS_L pad (same footprint check skipped, add another footprint).
+	rb.Footprints = append(rb.Footprints, model.PlacedFootprint{
+		Ref: "R1", XMM: 11.5, YMM: 10, Side: "top", Category: "resistor",
+		CourtyardMM: model.CourtyardSpec{Width: 2, Height: 2},
+		Pads: []model.BoardPad{
+			{Number: "1", Net: "GND", XMM: 11.5, YMM: 10, WidthMM: 0.9, HeightMM: 0.9, Shape: "rect", Layer: "F.Cu"},
+		},
+	})
+	diags := CheckDRC(rb, "hv.yaml")
+	if !hasCode(diags, "DRC010") {
+		t.Fatalf("expected DRC010 HV clearance error, got %+v", diags)
 	}
 }

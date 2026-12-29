@@ -35,8 +35,8 @@ func TestMCPProtocolLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatalf("decode tools/list response: %v", err)
 	}
-	if len(listResp.Result.Tools) != 11 {
-		t.Fatalf("expected 11 tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 12 {
+		t.Fatalf("expected 12 tools, got %d", len(listResp.Result.Tools))
 	}
 
 	var callResp struct {

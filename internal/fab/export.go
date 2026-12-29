@@ -144,6 +144,20 @@ func generateCopperGerber(rb *model.RoutedBoard, layer string) string {
 	b.WriteString(gerberHeader(rb.Metadata.Name + " " + layer))
 	at.write(&b)
 
+	// Emit cleared copper pour regions (RS-274X G36/G37 filled rectangles).
+	for _, r := range rb.CopperPours {
+		if r.Layer != layer {
+			continue
+		}
+		b.WriteString("G36*\n")
+		fmt.Fprintf(&b, "X%sY%sD02*\n", fmtGerberCoord(r.X1MM), fmtGerberCoord(r.Y1MM))
+		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(r.X2MM), fmtGerberCoord(r.Y1MM))
+		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(r.X2MM), fmtGerberCoord(r.Y2MM))
+		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(r.X1MM), fmtGerberCoord(r.Y2MM))
+		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(r.X1MM), fmtGerberCoord(r.Y1MM))
+		b.WriteString("G37*\n")
+	}
+
 	curAP := -1
 	for _, f := range flashes {
 		if f.ap != curAP {
@@ -206,13 +220,40 @@ func generateMaskGerber(rb *model.RoutedBoard, layer string) string {
 func generateSilkGerber(rb *model.RoutedBoard) string {
 	at := newApertureTable()
 	lineAP := at.add("C,0.120000")
+	hvAP := at.add("C,0.180000")
 	dotAP := at.add("C,0.350000")
 
 	var b strings.Builder
 	b.WriteString(gerberHeader(rb.Metadata.Name + " F.SilkS"))
 	at.write(&b)
 
+	drawSeg := func(x1, y1, x2, y2 float64) {
+		fmt.Fprintf(&b, "X%sY%sD02*\n", fmtGerberCoord(x1), fmtGerberCoord(y1))
+		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(x2), fmtGerberCoord(y2))
+	}
+	drawText := func(txt string, x, y, charH float64) {
+		for _, s := range StrokeText(txt, x, y, charH) {
+			drawSeg(s[0], s[1], s[2], s[3])
+		}
+	}
+
 	fmt.Fprintf(&b, "D%d*\n", lineAP)
+	// Board name, revision & deterministic design date on top silkscreen margin.
+	headerTxt := rb.Metadata.Name
+	if rb.Metadata.Revision != "" {
+		headerTxt += " " + rb.Metadata.Revision
+	}
+	if rb.DesignDate != "" {
+		headerTxt += " " + rb.DesignDate
+	}
+	charH := 1.0
+	tw := StrokeTextWidth(headerTxt, charH)
+	hx := (rb.Outline.Width - tw) / 2
+	if hx < 7.0 {
+		hx = 7.0
+	}
+	drawText(headerTxt, hx, rb.Outline.Height-2.2, charH)
+
 	for _, fp := range rb.Footprints {
 		if fp.Side != "top" {
 			continue
@@ -221,21 +262,64 @@ func generateSilkGerber(rb *model.RoutedBoard) string {
 		x2 := fp.XMM + fp.CourtyardMM.Width/2
 		y1 := fp.YMM - fp.CourtyardMM.Height/2
 		y2 := fp.YMM + fp.CourtyardMM.Height/2
-		fmt.Fprintf(&b, "X%sY%sD02*\n", fmtGerberCoord(x1), fmtGerberCoord(y1))
-		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(x2), fmtGerberCoord(y1))
-		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(x2), fmtGerberCoord(y2))
-		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(x1), fmtGerberCoord(y2))
-		fmt.Fprintf(&b, "X%sY%sD01*\n", fmtGerberCoord(x1), fmtGerberCoord(y1))
+		drawSeg(x1, y1, x2, y1)
+		drawSeg(x2, y1, x2, y2)
+		drawSeg(x2, y2, x1, y2)
+		drawSeg(x1, y2, x1, y1)
+
+		// Component ref label above courtyard.
+		drawText(fp.Ref, x1, y2+0.4, 0.8)
+
+		// Orientation markings for polarized / directional components.
+		switch fp.SymbolKind {
+		case "capacitor_polarized":
+			drawText("+", x1-1.1, y2-1.0, 0.9)
+		case "diode", "led":
+			drawSeg(x2+0.3, y1, x2+0.3, y2)
+		}
+
+		// Pin names next to external connector pins.
+		if fp.Category == "connector" || fp.SymbolKind == "connector" {
+			for _, p := range fp.Pads {
+				lbl := fp.PinNames[p.Number]
+				if lbl == "" {
+					lbl = p.Net
+				}
+				if lbl == "" {
+					continue
+				}
+				lx := p.XMM + p.WidthMM/2 + 0.5
+				if fp.XMM > rb.Outline.Width/2 {
+					lx = p.XMM - p.WidthMM/2 - StrokeTextWidth(lbl, 0.65) - 0.5
+				}
+				drawText(lbl, lx, p.YMM-0.32, 0.65)
+			}
+		}
 	}
+
+	// High-voltage separation fences & "HV" labels.
+	if len(rb.HVIsolationBoxes) > 0 {
+		fmt.Fprintf(&b, "D%d*\n", hvAP)
+		for _, hv := range rb.HVIsolationBoxes {
+			drawSeg(hv.X1MM, hv.Y1MM, hv.X2MM, hv.Y1MM)
+			drawSeg(hv.X2MM, hv.Y1MM, hv.X2MM, hv.Y2MM)
+			drawSeg(hv.X2MM, hv.Y2MM, hv.X1MM, hv.Y2MM)
+			drawSeg(hv.X1MM, hv.Y2MM, hv.X1MM, hv.Y1MM)
+			drawText(fmt.Sprintf("HV %.0fV", math.Abs(hv.VoltageV)), hv.X1MM+0.4, hv.Y2MM+0.4, 0.85)
+		}
+	}
+
+	// Pin-1 indicator dots.
 	fmt.Fprintf(&b, "D%d*\n", dotAP)
 	for _, fp := range rb.Footprints {
 		if fp.Side != "top" || len(fp.Pads) == 0 {
 			continue
 		}
-		// Pin-1 indicator near courtyard corner.
-		dx := fp.XMM - fp.CourtyardMM.Width/2 + 0.3
-		dy := fp.YMM + fp.CourtyardMM.Height/2 - 0.3
-		fmt.Fprintf(&b, "X%sY%sD03*\n", fmtGerberCoord(dx), fmtGerberCoord(dy))
+		if fp.SymbolKind == "ic" || fp.SymbolKind == "connector" || fp.Category == "ic" || fp.Category == "connector" || fp.Category == "transistor" {
+			dx := fp.XMM - fp.CourtyardMM.Width/2 + 0.3
+			dy := fp.YMM + fp.CourtyardMM.Height/2 - 0.3
+			fmt.Fprintf(&b, "X%sY%sD03*\n", fmtGerberCoord(dx), fmtGerberCoord(dy))
+		}
 	}
 	b.WriteString("M02*\n")
 	return b.String()
@@ -281,6 +365,9 @@ func generateExcellon(rb *model.RoutedBoard) string {
 	}
 	for _, v := range rb.Vias {
 		addHit(v.DrillMM, v.XMM, v.YMM)
+	}
+	for _, mh := range rb.MountingHoles {
+		addHit(mh.DrillMM, mh.XMM, mh.YMM)
 	}
 
 	keys := make([]string, 0, len(hitsByDrill))

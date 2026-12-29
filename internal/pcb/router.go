@@ -18,13 +18,13 @@ type astarNode struct {
 	idx   int
 	layer int
 	x, y  int
-	dir   int // 0: start, 1: +X, 2: -X, 3: +Y, 4: -Y, 5: via
+	dir   int // 0: start, 1..8: compass, 9: via
 	g, f  float64
 }
 
 type astarHeap []astarNode
 
-func (h astarHeap) Len() int           { return len(h) }
+func (h astarHeap) Len() int { return len(h) }
 func (h astarHeap) Less(i, j int) bool {
 	if h[i].f != h[j].f {
 		return h[i].f < h[j].f
@@ -56,7 +56,9 @@ type netPad struct {
 }
 
 // Route deterministically routes all multi-pad nets on a 2-layer board using
-// Prim's MST decomposition and an obstacle-aware A* grid router.
+// Prim's MST decomposition and an obstacle-aware, via-minimizing 8-way
+// octilinear (45-degree slope) A* grid router, then generates cleared copper
+// pours and high-voltage silkscreen isolation boxes.
 func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 	var diags []diag.Diagnostic
 	rules := buildNetRules(rb)
@@ -69,7 +71,6 @@ func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		edgeClr = *rb.DesignRules.EdgeClearanceMM
 	}
 
-	// Collect pads by net.
 	padsByNet := make(map[string][]netPad)
 	for _, fp := range rb.Footprints {
 		for _, p := range fp.Pads {
@@ -80,7 +81,6 @@ func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		}
 	}
 
-	// Order nets deterministically: fewest pads first (signals route short & cleanly first), then name.
 	netNames := make([]string, 0, len(padsByNet))
 	for name, list := range padsByNet {
 		if len(list) >= 2 {
@@ -99,12 +99,10 @@ func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 	rb.Vias = nil
 	var unrouted []string
 
-	// Slightly generous routing margin so floating-point segment rounding never triggers DRC003.
 	const routeSafety = 0.02
 
 	for _, net := range netNames {
 		pads := padsByNet[net]
-		// Deterministic pad ordering.
 		sort.Slice(pads, func(i, j int) bool {
 			if pads[i].ref != pads[j].ref {
 				return pads[i].ref < pads[j].ref
@@ -116,11 +114,9 @@ func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		halfW := nr.traceMM / 2
 		viaR := nr.viaDiamMM / 2
 
-		// Build obstacle maps for this net once (tracks/vias added inside this net don't block this net).
 		blocked := buildBlockedGrid(rb, rules, net, nx, ny, edgeClr, halfW, routeSafety)
 		viaBlocked := buildViaBlockedGrid(rb, rules, net, nx, ny, edgeClr, viaR, routeSafety)
 
-		// Prim's MST over pads.
 		edges := primMST(pads)
 		netFailed := false
 
@@ -175,6 +171,10 @@ func Route(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		}
 		return a.YMM < b.YMM
 	})
+
+	// Generate cleared copper pours (GND + declared zones) and HV isolation boxes.
+	GenerateCopperPours(rb)
+	ComputeHVIsolationBoxes(rb)
 
 	sort.Strings(unrouted)
 	UpdateBoardStats(rb, unrouted)
@@ -231,7 +231,7 @@ func primMST(pads []netPad) [][2]int {
 				if inTree[v] {
 					continue
 				}
-				d := math.Abs(pads[u].pad.XMM-pads[v].pad.XMM) + math.Abs(pads[u].pad.YMM-pads[v].pad.YMM)
+				d := distPt(pads[u].pad.XMM, pads[u].pad.YMM, pads[v].pad.XMM, pads[v].pad.YMM)
 				if d < bestD-eps {
 					bestD = d
 					bestU, bestV = u, v
@@ -251,7 +251,6 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 	var blocked [2][]bool
 	blocked[0] = make([]bool, nx*ny)
 	blocked[1] = make([]bool, nx*ny)
-	nr := ruleForNet(rules, rb.DesignRules, net)
 	bw, bh := rb.Outline.Width, rb.Outline.Height
 	border := edgeClr + halfW + safety
 
@@ -289,6 +288,26 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 		}
 	}
 
+	// Mounting holes (both layers).
+	for _, mh := range rb.MountingHoles {
+		m := mh.ClearanceMM/2 + halfW + safety
+		ix1 := clampInt(int(math.Floor((mh.XMM-m)/gridPitch)), 0, nx-1)
+		ix2 := clampInt(int(math.Ceil((mh.XMM+m)/gridPitch)), 0, nx-1)
+		iy1 := clampInt(int(math.Floor((mh.YMM-m)/gridPitch)), 0, ny-1)
+		iy2 := clampInt(int(math.Ceil((mh.YMM+m)/gridPitch)), 0, ny-1)
+		for y := iy1; y <= iy2; y++ {
+			py := float64(y) * gridPitch
+			row := y * nx
+			for x := ix1; x <= ix2; x++ {
+				px := float64(x) * gridPitch
+				if distPt(px, py, mh.XMM, mh.YMM) < m+eps {
+					blocked[0][row+x] = true
+					blocked[1][row+x] = true
+				}
+			}
+		}
+	}
+
 	// Keepouts.
 	for _, ko := range rb.Keepouts {
 		pad := halfW + safety
@@ -300,17 +319,14 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 		}
 	}
 
-	// Pads of OTHER nets.
+	// Pads of OTHER nets (with HV clearance when applicable).
 	for _, fp := range rb.Footprints {
 		for _, p := range fp.Pads {
 			if p.Net == net {
 				continue
 			}
-			otherClr := ruleForNet(rules, rb.DesignRules, p.Net).clearanceMM
-			if p.Net == "" {
-				otherClr = rb.DesignRules.MinClearanceMM
-			}
-			m := halfW + math.Max(nr.clearanceMM, otherClr) + safety
+			clr := requiredNetClearance(rb, rules, net, p.Net)
+			m := halfW + clr + safety
 			for li, lname := range layerNames {
 				if !layerMatches(p.Layer, lname) {
 					continue
@@ -329,8 +345,8 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 		if t.Layer == "B.Cu" {
 			li = 1
 		}
-		otherClr := ruleForNet(rules, rb.DesignRules, t.Net).clearanceMM
-		m := halfW + t.WidthMM/2 + math.Max(nr.clearanceMM, otherClr) + safety
+		clr := requiredNetClearance(rb, rules, net, t.Net)
+		m := halfW + t.WidthMM/2 + clr + safety
 		x1 := math.Min(t.X1MM, t.X2MM) - m
 		x2 := math.Max(t.X1MM, t.X2MM) + m
 		y1 := math.Min(t.Y1MM, t.Y2MM) - m
@@ -356,8 +372,8 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 		if v.Net == net {
 			continue
 		}
-		otherClr := ruleForNet(rules, rb.DesignRules, v.Net).clearanceMM
-		m := halfW + v.DiameterMM/2 + math.Max(nr.clearanceMM, otherClr) + safety
+		clr := requiredNetClearance(rb, rules, net, v.Net)
+		m := halfW + v.DiameterMM/2 + clr + safety
 		ix1 := clampInt(int(math.Floor((v.XMM-m)/gridPitch)), 0, nx-1)
 		ix2 := clampInt(int(math.Ceil((v.XMM+m)/gridPitch)), 0, nx-1)
 		iy1 := clampInt(int(math.Floor((v.YMM-m)/gridPitch)), 0, ny-1)
@@ -380,7 +396,6 @@ func buildBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net strin
 
 func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net string, nx, ny int, edgeClr, viaR, safety float64) []bool {
 	vb := make([]bool, nx*ny)
-	nr := ruleForNet(rules, rb.DesignRules, net)
 	bw, bh := rb.Outline.Width, rb.Outline.Height
 	border := edgeClr + viaR + safety
 
@@ -390,6 +405,22 @@ func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net st
 			px := float64(x) * gridPitch
 			if px < border-eps || py < border-eps || px > bw-border+eps || py > bh-border+eps {
 				vb[y*nx+x] = true
+			}
+		}
+	}
+	for _, mh := range rb.MountingHoles {
+		m := mh.ClearanceMM/2 + viaR + safety
+		ix1 := clampInt(int(math.Floor((mh.XMM-m)/gridPitch)), 0, nx-1)
+		ix2 := clampInt(int(math.Ceil((mh.XMM+m)/gridPitch)), 0, nx-1)
+		iy1 := clampInt(int(math.Floor((mh.YMM-m)/gridPitch)), 0, ny-1)
+		iy2 := clampInt(int(math.Ceil((mh.YMM+m)/gridPitch)), 0, ny-1)
+		for y := iy1; y <= iy2; y++ {
+			py := float64(y) * gridPitch
+			for x := ix1; x <= ix2; x++ {
+				px := float64(x) * gridPitch
+				if distPt(px, py, mh.XMM, mh.YMM) < m+eps {
+					vb[y*nx+x] = true
+				}
 			}
 		}
 	}
@@ -417,11 +448,8 @@ func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net st
 			if p.Net == net {
 				continue
 			}
-			otherClr := ruleForNet(rules, rb.DesignRules, p.Net).clearanceMM
-			if p.Net == "" {
-				otherClr = rb.DesignRules.MinClearanceMM
-			}
-			m := viaR + math.Max(nr.clearanceMM, otherClr) + safety
+			clr := requiredNetClearance(rb, rules, net, p.Net)
+			m := viaR + clr + safety
 			ix1 := clampInt(int(math.Floor((p.XMM-p.WidthMM/2-m)/gridPitch)), 0, nx-1)
 			ix2 := clampInt(int(math.Ceil((p.XMM+p.WidthMM/2+m)/gridPitch)), 0, nx-1)
 			iy1 := clampInt(int(math.Floor((p.YMM-p.HeightMM/2-m)/gridPitch)), 0, ny-1)
@@ -441,8 +469,8 @@ func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net st
 		if t.Net == net {
 			continue
 		}
-		otherClr := ruleForNet(rules, rb.DesignRules, t.Net).clearanceMM
-		m := viaR + t.WidthMM/2 + math.Max(nr.clearanceMM, otherClr) + safety
+		clr := requiredNetClearance(rb, rules, net, t.Net)
+		m := viaR + t.WidthMM/2 + clr + safety
 		ix1 := clampInt(int(math.Floor((math.Min(t.X1MM, t.X2MM)-m)/gridPitch)), 0, nx-1)
 		ix2 := clampInt(int(math.Ceil((math.Max(t.X1MM, t.X2MM)+m)/gridPitch)), 0, nx-1)
 		iy1 := clampInt(int(math.Floor((math.Min(t.Y1MM, t.Y2MM)-m)/gridPitch)), 0, ny-1)
@@ -461,8 +489,8 @@ func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net st
 		if v.Net == net {
 			continue
 		}
-		otherClr := ruleForNet(rules, rb.DesignRules, v.Net).clearanceMM
-		m := viaR + v.DiameterMM/2 + math.Max(nr.clearanceMM, otherClr) + safety
+		clr := requiredNetClearance(rb, rules, net, v.Net)
+		m := viaR + v.DiameterMM/2 + clr + safety
 		ix1 := clampInt(int(math.Floor((v.XMM-m)/gridPitch)), 0, nx-1)
 		ix2 := clampInt(int(math.Ceil((v.XMM+m)/gridPitch)), 0, nx-1)
 		iy1 := clampInt(int(math.Floor((v.YMM-m)/gridPitch)), 0, ny-1)
@@ -477,7 +505,7 @@ func buildViaBlockedGrid(rb *model.RoutedBoard, rules map[string]netRule, net st
 			}
 		}
 	}
-	// Also avoid placing a via right on top of a same-net SMD pad center clutter.
+	// Avoid placing vias directly inside same-net SMD pads.
 	for _, fp := range rb.Footprints {
 		for _, p := range fp.Pads {
 			if p.Net != net {
@@ -539,16 +567,22 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 	for _, sl := range sLayers {
 		id := encode(sl, sx, sy)
 		gScore[id] = 0
-		h := math.Abs(float64(gx-sx)) + math.Abs(float64(gy-sy))
+		h := math.Hypot(float64(gx-sx), float64(gy-sy))
 		heap.Push(pq, astarNode{idx: id, layer: sl, x: sx, y: sy, dir: 0, g: 0, f: h})
 	}
 
-	dirs := [4][3]int{
-		{1, 0, 1},  // +X
-		{-1, 0, 2}, // -X
-		{0, 1, 3},  // +Y
-		{0, -1, 4}, // -Y
+	// 8-way octilinear moves (orthogonal + 45-degree diagonal slopes).
+	dirs := [8][3]int{
+		{1, 0, 1},   // E
+		{-1, 0, 2},  // W
+		{0, 1, 3},   // N
+		{0, -1, 4},  // S
+		{1, 1, 5},   // NE
+		{-1, 1, 6},  // NW
+		{1, -1, 7},  // SE
+		{-1, -1, 8}, // SW
 	}
+	sqrt2 := math.Sqrt2
 
 	foundIdx := -1
 	for pq.Len() > 0 {
@@ -562,9 +596,9 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 		}
 		closed[cur.idx] = true
 
-		// Orthogonal moves on same layer.
 		for _, d := range dirs {
-			nxPos, nyPos, dirCode := cur.x+d[0], cur.y+d[1], d[2]
+			dx, dy, dirCode := d[0], d[1], d[2]
+			nxPos, nyPos := cur.x+dx, cur.y+dy
 			if nxPos < 0 || nxPos >= nx || nyPos < 0 || nyPos >= ny {
 				continue
 			}
@@ -576,36 +610,47 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 			if blocked[cur.layer][cell] && !goalSet[nid] {
 				continue
 			}
+			// Guard against diagonal corner clipping across blocked orthogonal cells.
+			if dx != 0 && dy != 0 {
+				adj1 := cur.y*nx + nxPos
+				adj2 := nyPos*nx + cur.x
+				if blocked[cur.layer][adj1] || blocked[cur.layer][adj2] {
+					continue
+				}
+			}
 
 			stepCost := 1.0
-			// Preferred routing direction: F.Cu horizontal, B.Cu vertical.
-			if (cur.layer == 0 && d[1] != 0) || (cur.layer == 1 && d[0] != 0) {
-				stepCost = 1.4
+			if dx != 0 && dy != 0 {
+				stepCost = sqrt2
+			}
+			// Gentle preference for keeping traces on F.Cu (leaving B.Cu clean for GND return plane).
+			if cur.layer == 1 {
+				stepCost *= 1.08
 			}
 			if cur.dir != 0 && cur.dir != dirCode {
-				stepCost += 0.3
+				stepCost += 0.35
 			}
 			ng := cur.g + stepCost
 			if ng < gScore[nid] {
 				gScore[nid] = ng
 				parent[nid] = cur.idx
-				h := math.Abs(float64(gx-nxPos)) + math.Abs(float64(gy-nyPos))
+				h := math.Hypot(float64(gx-nxPos), float64(gy-nyPos))
 				heap.Push(pq, astarNode{idx: nid, layer: cur.layer, x: nxPos, y: nyPos, dir: dirCode, g: ng, f: ng + h})
 			}
 		}
 
-		// Layer transition via.
+		// High via cost strongly minimizes layer transitions (EMI & DFM friendly).
 		otherLayer := 1 - cur.layer
 		cell := cur.y*nx + cur.x
 		if !viaBlocked[cell] && !blocked[otherLayer][cell] {
 			nid := encode(otherLayer, cur.x, cur.y)
 			if !closed[nid] {
-				ng := cur.g + 8.0
+				ng := cur.g + 25.0
 				if ng < gScore[nid] {
 					gScore[nid] = ng
 					parent[nid] = cur.idx
-					h := math.Abs(float64(gx-cur.x)) + math.Abs(float64(gy-cur.y))
-					heap.Push(pq, astarNode{idx: nid, layer: otherLayer, x: cur.x, y: cur.y, dir: 5, g: ng, f: ng + h})
+					h := math.Hypot(float64(gx-cur.x), float64(gy-cur.y))
+					heap.Push(pq, astarNode{idx: nid, layer: otherLayer, x: cur.x, y: cur.y, dir: 9, g: ng, f: ng + h})
 				}
 			}
 		}
@@ -615,7 +660,6 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 		return nil, nil, false
 	}
 
-	// Reconstruct path from goal -> start.
 	type step struct {
 		layer, x, y int
 	}
@@ -641,7 +685,6 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 		})
 	}
 
-	// Collapse collinear segments & emit vias at layer transitions.
 	runStart := path[0]
 	prev := path[0]
 	for i := 1; i < len(path); i++ {
@@ -670,7 +713,6 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 			continue
 		}
 
-		// Flush previous run when direction changes.
 		dx1, dy1 := prev.x-runStart.x, prev.y-runStart.y
 		dx2, dy2 := cur.x-prev.x, cur.y-prev.y
 		if (dx1 != 0 || dy1 != 0) && (dx1*dy2-dy1*dx2 != 0) {
@@ -695,7 +737,6 @@ func routePair(a, b model.BoardPad, net string, nr netRule, nx, ny int, blocked 
 		})
 	}
 
-	// Last grid cell -> goal pad center stub.
 	endLayer := layerNames[path[len(path)-1].layer]
 	pxN, pyN := round4(float64(prev.x)*gridPitch), round4(float64(prev.y)*gridPitch)
 	if distPt(pxN, pyN, b.XMM, b.YMM) > eps {

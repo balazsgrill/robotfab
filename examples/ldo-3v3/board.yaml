@@ -9,6 +9,9 @@ spec:
   schematic: schematic.yaml
   layers: 2
   thickness_mm: 1.6
+  design_date: "2026-12-29"
+  assembly_preference: mixed
+  gnd_pour: true
   outline_mm:
     width: 35.0
     height: 25.0
@@ -59,11 +62,3 @@ spec:
       rotation_deg: 180
       side: top
       locked: true
-  keepouts:
-    - name: mounting_hole_area
-      layers: [F.Cu, B.Cu]
-      x_mm: 1.0
-      y_mm: 1.0
-      width_mm: 3.0
-      height_mm: 3.0
-      reason: Reserved for M2 corner standoff clearance

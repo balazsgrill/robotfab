@@ -166,3 +166,70 @@ func TestPCBSVGDeterministicAndValidXML(t *testing.T) {
 		}
 	}
 }
+
+func TestSchematicZonesNamedNetsAndNoConnectX(t *testing.T) {
+	res := &model.Component{
+		APIVersion: model.APIVersion,
+		Kind:       "Component",
+		Metadata:   model.Metadata{Name: "res"},
+		Spec: model.ComponentSpec{
+			Category: "resistor",
+			Symbol:   model.SymbolSpec{Kind: "resistor", RefPrefix: "R"},
+			Pins: []model.PinSpec{
+				{Number: "1", Name: "1", Type: "passive"},
+				{Number: "2", Name: "2", Type: "passive"},
+			},
+			Footprint: model.FootprintSpec{Name: "R_0603"},
+		},
+	}
+	ic := &model.Component{
+		APIVersion: model.APIVersion,
+		Kind:       "Component",
+		Metadata:   model.Metadata{Name: "ic"},
+		Spec: model.ComponentSpec{
+			Category: "ic",
+			Symbol:   model.SymbolSpec{Kind: "ic", RefPrefix: "U"},
+			Pins: []model.PinSpec{
+				{Number: "1", Name: "IN", Type: "input", Side: "left"},
+				{Number: "2", Name: "OUT", Type: "output", Side: "right"},
+				{Number: "3", Name: "NC", Type: "nc", Side: "right"},
+			},
+			Footprint: model.FootprintSpec{Name: "SOT23"},
+		},
+	}
+	comps := map[string]*model.Component{"res": res, "ic": ic}
+	sch := &model.Schematic{
+		APIVersion: model.APIVersion,
+		Kind:       "Schematic",
+		Metadata:   model.Metadata{Name: "zoned-test"},
+		Spec: model.SchematicSpec{
+			Zones: []model.SchematicZoneSpec{
+				{ID: "front", Title: "Front End"},
+				{ID: "driver", Title: "Driver Stage"},
+			},
+			Components: []model.ComponentInstance{
+				{Ref: "R1", Component: "res", Value: "10k", Group: "front"},
+				{Ref: "R2", Component: "res", Value: "1k", Group: "front"},
+				{Ref: "U1", Component: "ic", Group: "driver"},
+			},
+			Nets: []model.NetSpec{
+				{Name: "LOCAL_DIV", Class: "signal", Connections: []string{"R1.2", "R2.1"}},
+				{Name: "CROSS_SIG", Class: "signal", Connections: []string{"R1.1", "U1.IN"}},
+				{Name: "GND", Class: "ground", Connections: []string{"R2.2"}},
+			},
+		},
+	}
+	nl, diags := schematic.Compile(sch, comps, "zoned.yaml")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected compile diags: %+v", diags)
+	}
+	svg := RenderSchematicSVG(nl, comps, nil)
+	if err := xml.Unmarshal([]byte(svg), new(any)); err != nil {
+		t.Fatalf("zoned schematic SVG invalid XML: %v", err)
+	}
+	for _, want := range []string{"FRONT END", "DRIVER STAGE", "CROSS_SIG", "LOCAL_DIV", `class="no-connect" data-pin="U1.3"`} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("expected schematic SVG to contain %q", want)
+		}
+	}
+}

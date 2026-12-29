@@ -98,7 +98,7 @@ func Run(args []string, stdout, stderr io.Writer, runMCP func() error) int {
 
 	case "pcb":
 		if len(args) < 2 {
-			fmt.Fprintln(stderr, "usage: robotfab pcb <layout|drc|export> <board.yaml> [flags]")
+			fmt.Fprintln(stderr, "usage: robotfab pcb <layout|drc|export|mech> <board.yaml> [flags]")
 			return 2
 		}
 		switch args[1] {
@@ -108,6 +108,8 @@ func Run(args []string, stdout, stderr io.Writer, runMCP func() error) int {
 			return runPCBDRC(args[2:], stdout, stderr)
 		case "export":
 			return runPCBExport(args[2:], stdout, stderr)
+		case "mech":
+			return runPCBMech(args[2:], stdout, stderr)
 		default:
 			fmt.Fprintf(stderr, "unknown pcb subcommand %q\n", args[1])
 			return 2
@@ -391,6 +393,32 @@ func runPCBExport(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
+func runPCBMech(args []string, stdout, stderr io.Writer) int {
+	pos, rest := splitPositional(args)
+	fs := flag.NewFlagSet("pcb mech", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	outDir := fs.String("out-dir", "", "output directory for 3D STLs, dimensions.json, enclosure_guide.md, and mechanical_drawing.svg")
+	format := fs.String("format", "json", "output format: json|text")
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	pos = append(pos, fs.Args()...)
+	if len(pos) != 1 || *outDir == "" {
+		fmt.Fprintln(stderr, "usage: robotfab pcb mech <board.yaml> --out-dir <dir> [--format json|text]")
+		return 2
+	}
+	env, err := PCBMech(pos[0], *outDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	writeOutput(stdout, env, *format)
+	if env.OK {
+		return 0
+	}
+	return 1
+}
+
 func runBuild(args []string, stdout, stderr io.Writer) int {
 	pos, rest := splitPositional(args)
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
@@ -467,6 +495,7 @@ Usage:
   robotfab pcb layout <board.yaml> [--out-dir <dir>] [--ses <file.ses>] [--format json|text]
   robotfab pcb drc <board.yaml> [--format json|text]
   robotfab pcb export <board.yaml> --out-dir <dir> [--ses <file.ses>] [--format json|text]
+  robotfab pcb mech <board.yaml> --out-dir <dir> [--format json|text]
   robotfab build <schematic.yaml> [--lib <dir>]... [--testbench <tb.yaml>] [--board <board.yaml>] --out-dir <dir> [--format json|text]
   robotfab mcp
 `)

@@ -202,3 +202,31 @@ func ruleForNet(rules map[string]netRule, dr model.DesignRulesSpec, net string) 
 		viaDiamMM:   dr.MinViaDiameterMM,
 	}
 }
+
+// hvClearanceMM returns the required creepage/clearance in mm for high-voltage
+// nets (|voltage| >= 100V), returning 0 for low-voltage nets.
+func hvClearanceMM(voltageV float64) float64 {
+	av := math.Abs(voltageV)
+	if av < 100.0 {
+		return 0
+	}
+	return round4(math.Max(2.5, 1.5+0.005*av))
+}
+
+func requiredNetClearance(rb *model.RoutedBoard, rules map[string]netRule, netA, netB string) float64 {
+	ca := ruleForNet(rules, rb.DesignRules, netA).clearanceMM
+	cb := ruleForNet(rules, rb.DesignRules, netB).clearanceMM
+	req := math.Max(rb.DesignRules.MinClearanceMM, math.Max(ca, cb))
+	if rb.NetVoltages != nil {
+		va := rb.NetVoltages[netA]
+		vb := rb.NetVoltages[netB]
+		if math.Abs(va) >= 100.0 || math.Abs(vb) >= 100.0 {
+			diff := math.Abs(va - vb)
+			hv := hvClearanceMM(math.Max(diff, math.Max(math.Abs(va), math.Abs(vb))))
+			if hv > req {
+				req = hv
+			}
+		}
+	}
+	return req
+}

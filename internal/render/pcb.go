@@ -10,8 +10,9 @@ import (
 	"github.com/robotfab/robotfab/internal/model"
 )
 
-// RenderPCBSVG renders a deterministic layer-by-layer 2D PCB preview SVG.
-// layerFilter accepts "" or "all" (composite), "F.Cu" (top), or "B.Cu" (bottom).
+// RenderPCBSVG renders a deterministic layer-by-layer 2D PCB preview SVG with
+// cleared GND copper pours, M3 corner mounting holes, HV isolation fences,
+// board name/date silkscreen, orientation marks, and connector pin names.
 func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter string) string {
 	if rb == nil {
 		return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><text x="20" y="55" font-family="monospace" font-size="13">No PCB layout</text></svg>` + "\n"
@@ -23,7 +24,6 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 	showBot := layerFilter == "all" || layerFilter == "B.Cu"
 
 	bw, bh := rb.Outline.Width, rb.Outline.Height
-	// Scale so board sits crisply in ~700px wide viewport.
 	scale := 18.0
 	if bw > 50 {
 		scale = 12.0
@@ -60,10 +60,14 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 		title = fmt.Sprintf("PCB Layout: %s (Composite F.Cu + B.Cu)", rb.Metadata.Name)
 	}
 	fmt.Fprintf(&b, `<text x="26" y="34" font-size="15" font-weight="700" fill="#0F172A">%s</text>`, html.EscapeString(title))
-	fmt.Fprintf(&b, `<text x="26" y="50" font-size="11" fill="#475569">%.1f × %.1f mm  |  %d layers  |  %.1f mm thick</text>`, bw, bh, rb.Layers, rb.ThicknessMM)
+	meta := fmt.Sprintf("%.1f × %.1f mm  |  %d layers  |  %.1f mm thick", bw, bh, rb.Layers, rb.ThicknessMM)
+	if rb.DesignDate != "" {
+		meta += "  |  " + rb.DesignDate
+	}
+	fmt.Fprintf(&b, `<text x="26" y="50" font-size="11" fill="#475569">%s</text>`, html.EscapeString(meta))
 	b.WriteByte('\n')
 
-	// Board substrate (classic solder-mask dark green).
+	// Board substrate.
 	rx := 0.0
 	if rb.Outline.CornerRadiusMM != nil {
 		rx = *rb.Outline.CornerRadiusMM * scale
@@ -71,24 +75,19 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 	fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="%.2f" fill="#0F3D2E" stroke="#FACC15" stroke-width="2.2"/>`, ox, oy, svgBoardW, svgBoardH, rx)
 	b.WriteByte('\n')
 
-	// Subtle copper zones (outline only).
-	for _, z := range rb.Zones {
-		if (z.Layer == "F.Cu" && !showTop) || (z.Layer == "B.Cu" && !showBot) {
+	// Cleared copper pours (shows actual cutouts around non-GND pads, vias, holes, and HV moats).
+	for _, r := range rb.CopperPours {
+		if (r.Layer == "F.Cu" && !showTop) || (r.Layer == "B.Cu" && !showBot) {
 			continue
 		}
-		if z.BoundsMM == nil {
-			continue
+		color := "#3B82F6"
+		if r.Layer == "F.Cu" {
+			color = "#EF4444"
 		}
-		bx := tx(z.BoundsMM.X)
-		by := ty(z.BoundsMM.Y + z.BoundsMM.Height)
-		color := "#38BDF8"
-		if z.Layer == "F.Cu" {
-			color = "#FB7185"
-		}
-		fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="%s" fill-opacity="0.06" stroke="%s" stroke-width="1" stroke-dasharray="6,4"/>`,
-			bx, by, z.BoundsMM.Width*scale, z.BoundsMM.Height*scale, color, color)
-		b.WriteByte('\n')
+		fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="%s" fill-opacity="0.20"/>`,
+			tx(r.X1MM), ty(r.Y2MM), (r.X2MM-r.X1MM)*scale, (r.Y2MM-r.Y1MM)*scale, color)
 	}
+	b.WriteByte('\n')
 
 	// Keepouts.
 	for _, ko := range rb.Keepouts {
@@ -106,7 +105,7 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 			if t.Layer != "B.Cu" {
 				continue
 			}
-			fmt.Fprintf(&b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#3B82F6" stroke-width="%.2f" stroke-linecap="round" opacity="0.88"/>`,
+			fmt.Fprintf(&b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#3B82F6" stroke-width="%.2f" stroke-linecap="round" opacity="0.90"/>`,
 				tx(t.X1MM), ty(t.Y1MM), tx(t.X2MM), ty(t.Y2MM), math.Max(1.5, t.WidthMM*scale))
 			b.WriteByte('\n')
 		}
@@ -118,13 +117,13 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 			if t.Layer != "F.Cu" {
 				continue
 			}
-			fmt.Fprintf(&b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#EF4444" stroke-width="%.2f" stroke-linecap="round" opacity="0.9"/>`,
+			fmt.Fprintf(&b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#EF4444" stroke-width="%.2f" stroke-linecap="round" opacity="0.92"/>`,
 				tx(t.X1MM), ty(t.Y1MM), tx(t.X2MM), ty(t.Y2MM), math.Max(1.5, t.WidthMM*scale))
 			b.WriteByte('\n')
 		}
 	}
 
-	// Vias (copper ring + dark drill hole).
+	// Vias.
 	for _, v := range rb.Vias {
 		vx, vy := tx(v.XMM), ty(v.YMM)
 		fmt.Fprintf(&b, `<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#EAB308" stroke="#0F172A" stroke-width="0.6"/>`, vx, vy, v.DiameterMM*scale/2)
@@ -132,7 +131,15 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 		b.WriteByte('\n')
 	}
 
-	// Footprints, pads, silkscreen courtyards & refs.
+	// M3 corner mounting holes (drill + clearance ring).
+	for _, mh := range rb.MountingHoles {
+		mx, my := tx(mh.XMM), ty(mh.YMM)
+		fmt.Fprintf(&b, `<circle cx="%.2f" cy="%.2f" r="%.2f" fill="none" stroke="#E2E8F0" stroke-width="0.9" stroke-dasharray="3,2"/>`, mx, my, mh.ClearanceMM*scale/2)
+		fmt.Fprintf(&b, `<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#0F172A" stroke="#CBD5E1" stroke-width="1.0"/>`, mx, my, mh.DrillMM*scale/2)
+		b.WriteByte('\n')
+	}
+
+	// Footprints, pads, orientation marks, and connector pin names.
 	for _, fp := range rb.Footprints {
 		for _, p := range fp.Pads {
 			if !p.ThroughHole && ((p.Layer == "F.Cu" && !showTop) || (p.Layer == "B.Cu" && !showBot)) {
@@ -158,24 +165,80 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 			b.WriteByte('\n')
 		}
 
-		// Silkscreen courtyard + ref label (top side shown when showTop, bottom when showBot).
 		if (fp.Side == "top" && showTop) || (fp.Side == "bottom" && showBot) {
 			cx := tx(fp.XMM - fp.CourtyardMM.Width/2)
 			cy := ty(fp.YMM + fp.CourtyardMM.Height/2)
-			fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="none" stroke="#F8FAFC" stroke-width="1" stroke-dasharray="3,2" opacity="0.8"/>`,
-				cx, cy, fp.CourtyardMM.Width*scale, fp.CourtyardMM.Height*scale)
-			fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" text-anchor="middle" font-size="10" font-weight="700" fill="#FFFFFF">%s</text>`,
+			cw := fp.CourtyardMM.Width * scale
+			ch := fp.CourtyardMM.Height * scale
+			fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="none" stroke="#F8FAFC" stroke-width="1" stroke-dasharray="3,2" opacity="0.85"/>`, cx, cy, cw, ch)
+			fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" text-anchor="middle" font-size="9.5" font-weight="700" fill="#FFFFFF">%s</text>`,
 				tx(fp.XMM), ty(fp.YMM)+3, html.EscapeString(fp.Ref))
+
+			// Orientation markings.
+			switch fp.SymbolKind {
+			case "ic", "connector":
+				fmt.Fprintf(&b, `<circle cx="%.2f" cy="%.2f" r="2.6" fill="#FFFFFF"/>`, cx+5, cy+5)
+			case "capacitor_polarized":
+				fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" font-size="11" font-weight="700" fill="#FDE047">+</text>`, cx-9, cy+10)
+			case "diode", "led":
+				fmt.Fprintf(&b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="#FDE047" stroke-width="2.2"/>`, cx+cw+3, cy, cx+cw+3, cy+ch)
+			}
+
+			// External connector pin names/nets on silkscreen.
+			if fp.Category == "connector" || fp.SymbolKind == "connector" {
+				for _, p := range fp.Pads {
+					lbl := fp.PinNames[p.Number]
+					if lbl == "" {
+						lbl = p.Net
+					}
+					if lbl == "" {
+						continue
+					}
+					anchor := "start"
+					lx := tx(p.XMM+p.WidthMM/2) + 4
+					if fp.XMM > bw/2 {
+						anchor = "end"
+						lx = tx(p.XMM-p.WidthMM/2) - 4
+					}
+					fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" text-anchor="%s" font-size="8" font-weight="700" fill="#F8FAFC">%s</text>`,
+						lx, ty(p.YMM)+3, anchor, html.EscapeString(lbl))
+				}
+			}
 			b.WriteByte('\n')
 		}
+	}
+
+	// Silkscreen board name, revision & design date (top edge center).
+	if showTop {
+		silkHeader := rb.Metadata.Name
+		if rb.Metadata.Revision != "" {
+			silkHeader += " " + rb.Metadata.Revision
+		}
+		if rb.DesignDate != "" {
+			silkHeader += "  " + rb.DesignDate
+		}
+		fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" text-anchor="middle" font-size="10" font-weight="700" fill="#FFFFFF" letter-spacing="0.4">%s</text>`,
+			tx(bw/2), ty(bh-1.6), html.EscapeString(silkHeader))
+		b.WriteByte('\n')
+	}
+
+	// High-voltage isolation fences & HV warnings on silkscreen.
+	for _, hv := range rb.HVIsolationBoxes {
+		hx := tx(hv.X1MM)
+		hy := ty(hv.Y2MM)
+		fmt.Fprintf(&b, `<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="none" stroke="#FACC15" stroke-width="1.8" stroke-dasharray="6,3"/>`,
+			hx, hy, (hv.X2MM-hv.X1MM)*scale, (hv.Y2MM-hv.Y1MM)*scale)
+		fmt.Fprintf(&b, `<text x="%.2f" y="%.2f" font-size="9" font-weight="700" fill="#FACC15">HV %.0fV (%.1fmm)</text>`,
+			hx+3, hy-4, math.Abs(hv.VoltageV), hv.ClearanceMM)
+		b.WriteByte('\n')
 	}
 
 	// Footer legend + DRC status badge.
 	fy := oy + svgBoardH + 28
 	fmt.Fprintf(&b, `<line x1="26" y1="%.0f" x2="44" y2="%.0f" stroke="#EF4444" stroke-width="3"/><text x="50" y="%.0f" font-size="10" fill="#334155">F.Cu</text>`, fy, fy, fy+3)
-	fmt.Fprintf(&b, `<line x1="92" y1="%.0f" x2="110" y2="%.0f" stroke="#3B82F6" stroke-width="3"/><text x="116" y="%.0f" font-size="10" fill="#334155">B.Cu</text>`, fy, fy, fy+3)
-	fmt.Fprintf(&b, `<rect x="158" y="%.0f" width="10" height="10" fill="#F59E0B"/><text x="173" y="%.0f" font-size="10" fill="#334155">Pad/Via</text>`, fy-5, fy+3)
-	fmt.Fprintf(&b, `<rect x="230" y="%.0f" width="12" height="10" fill="#EF4444" fill-opacity="0.2" stroke="#EF4444" stroke-dasharray="3,2"/><text x="247" y="%.0f" font-size="10" fill="#334155">Keepout</text>`, fy-5, fy+3)
+	fmt.Fprintf(&b, `<line x1="92" y1="%.0f" x2="110" y2="%.0f" stroke="#3B82F6" stroke-width="3"/><text x="116" y="%.0f" font-size="10" fill="#334155">B.Cu/Pour</text>`, fy, fy, fy+3)
+	fmt.Fprintf(&b, `<rect x="184" y="%.0f" width="10" height="10" fill="#F59E0B"/><text x="199" y="%.0f" font-size="10" fill="#334155">Pad/Via</text>`, fy-5, fy+3)
+	fmt.Fprintf(&b, `<circle cx="262" cy="%.0f" r="5" fill="#0F172A" stroke="#64748B"/><text x="272" y="%.0f" font-size="10" fill="#334155">M3 Hole</text>`, fy, fy+3)
 
 	errs, warns, _ := diag.Counts(drcDiags)
 	drcLabel := fmt.Sprintf("DRC: PASS (%dW)", warns)
@@ -188,8 +251,8 @@ func RenderPCBSVG(rb *model.RoutedBoard, drcDiags []diag.Diagnostic, layerFilter
 	fmt.Fprintf(&b, `<text x="%.0f" y="%.0f" text-anchor="middle" font-size="10" font-weight="700" fill="%s">%s</text>`, canvasW-102, fy+3, drcFG, html.EscapeString(drcLabel))
 	b.WriteByte('\n')
 
-	statsLine := fmt.Sprintf("Footprints: %d  |  Tracks: %d (%.1f mm)  |  Vias: %d  |  Utilization: %.1f%%  |  robotfab v%s",
-		rb.Stats.FootprintCount, rb.Stats.TrackCount, rb.Stats.TotalTraceLengthMM, rb.Stats.ViaCount, rb.Stats.UtilizationPct, model.Version)
+	statsLine := fmt.Sprintf("Parts: %d  |  Tracks: %d (%.1f mm)  |  Vias: %d  |  Holes: %d  |  Util: %.1f%%  |  v%s",
+		rb.Stats.FootprintCount, rb.Stats.TrackCount, rb.Stats.TotalTraceLengthMM, rb.Stats.ViaCount, len(rb.MountingHoles), rb.Stats.UtilizationPct, model.Version)
 	fmt.Fprintf(&b, `<text x="26" y="%.0f" font-size="9.5" fill="#64748B">%s</text>`, fy+30, html.EscapeString(statsLine))
 	b.WriteByte('\n')
 

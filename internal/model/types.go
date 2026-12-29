@@ -1,7 +1,7 @@
 package model
 
 // Version is the tool and schema build version reported in CLI/MCP envelopes.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // APIVersion is the supported manifest version for v0.1 schemas.
 const APIVersion = "robotfab/v0.1"
@@ -35,6 +35,30 @@ type ComponentSpec struct {
 	Ratings      *RatingsSpec    `yaml:"ratings,omitempty" json:"ratings,omitempty"`
 	Footprint    FootprintSpec   `yaml:"footprint" json:"footprint"`
 	Spice        *SpiceModelSpec `yaml:"spice,omitempty" json:"spice,omitempty"`
+	Mechanical   *MechanicalSpec `yaml:"mechanical,omitempty" json:"mechanical,omitempty"`
+}
+
+type MechanicalSpec struct {
+	Role            string               `yaml:"role,omitempty" json:"role,omitempty"`
+	BodyMM          *Body3DSpec          `yaml:"body_mm,omitempty" json:"body_mm,omitempty"`
+	PinHeightMM     *float64             `yaml:"pin_height_mm,omitempty" json:"pin_height_mm,omitempty"`
+	EnclosureCutout *EnclosureCutoutSpec `yaml:"enclosure_cutout,omitempty" json:"enclosure_cutout,omitempty"`
+}
+
+type Body3DSpec struct {
+	Width     float64  `yaml:"width" json:"width"`
+	Length    float64  `yaml:"length" json:"length"`
+	Height    float64  `yaml:"height" json:"height"`
+	ZOffsetMM *float64 `yaml:"z_offset_mm,omitempty" json:"z_offset_mm,omitempty"`
+}
+
+type EnclosureCutoutSpec struct {
+	Kind        string   `yaml:"kind" json:"kind"`
+	Face        string   `yaml:"face" json:"face"`
+	WidthMM     float64  `yaml:"width_mm" json:"width_mm"`
+	HeightMM    float64  `yaml:"height_mm" json:"height_mm"`
+	ClearanceMM *float64 `yaml:"clearance_mm,omitempty" json:"clearance_mm,omitempty"`
+	Notes       string   `yaml:"notes,omitempty" json:"notes,omitempty"`
 }
 
 type SymbolSpec struct {
@@ -104,10 +128,17 @@ type Schematic struct {
 
 type SchematicSpec struct {
 	Libraries  []string            `yaml:"libraries,omitempty" json:"libraries,omitempty"`
+	Zones      []SchematicZoneSpec `yaml:"zones,omitempty" json:"zones,omitempty"`
 	PowerRails []PowerRailSpec     `yaml:"power_rails,omitempty" json:"power_rails,omitempty"`
 	Components []ComponentInstance `yaml:"components" json:"components"`
 	Nets       []NetSpec           `yaml:"nets" json:"nets"`
 	Assertions []AssertionSpec     `yaml:"assertions,omitempty" json:"assertions,omitempty"`
+}
+
+type SchematicZoneSpec struct {
+	ID          string `yaml:"id" json:"id"`
+	Title       string `yaml:"title" json:"title"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 }
 
 type PowerRailSpec struct {
@@ -132,6 +163,7 @@ type ComponentInstance struct {
 type NetSpec struct {
 	Name        string   `yaml:"name" json:"name"`
 	Class       string   `yaml:"class,omitempty" json:"class,omitempty"`
+	Scope       string   `yaml:"scope,omitempty" json:"scope,omitempty"`
 	Voltage     *float64 `yaml:"voltage,omitempty" json:"voltage,omitempty"`
 	External    bool     `yaml:"external,omitempty" json:"external,omitempty"`
 	Connections []string `yaml:"connections" json:"connections"`
@@ -158,15 +190,34 @@ type Board struct {
 }
 
 type BoardSpec struct {
-	Schematic   string          `yaml:"schematic" json:"schematic"`
-	Layers      int             `yaml:"layers" json:"layers"`
-	ThicknessMM *float64        `yaml:"thickness_mm,omitempty" json:"thickness_mm,omitempty"`
-	OutlineMM   OutlineSpec     `yaml:"outline_mm" json:"outline_mm"`
-	DesignRules DesignRulesSpec `yaml:"design_rules" json:"design_rules"`
-	NetClasses  []NetClassSpec  `yaml:"net_classes,omitempty" json:"net_classes,omitempty"`
-	Zones       []ZoneSpec      `yaml:"zones,omitempty" json:"zones,omitempty"`
-	Placements  []PlacementSpec `yaml:"placements,omitempty" json:"placements,omitempty"`
-	Keepouts    []KeepoutSpec   `yaml:"keepouts,omitempty" json:"keepouts,omitempty"`
+	Schematic          string              `yaml:"schematic" json:"schematic"`
+	Layers             int                 `yaml:"layers" json:"layers"`
+	ThicknessMM        *float64            `yaml:"thickness_mm,omitempty" json:"thickness_mm,omitempty"`
+	DesignDate         string              `yaml:"design_date,omitempty" json:"design_date,omitempty"`
+	AssemblyPreference string              `yaml:"assembly_preference,omitempty" json:"assembly_preference,omitempty"`
+	GNDPour            *bool               `yaml:"gnd_pour,omitempty" json:"gnd_pour,omitempty"`
+	MountingHoles      *MountingHolesSpec  `yaml:"mounting_holes,omitempty" json:"mounting_holes,omitempty"`
+	OutlineMM          OutlineSpec         `yaml:"outline_mm" json:"outline_mm"`
+	DesignRules        DesignRulesSpec     `yaml:"design_rules" json:"design_rules"`
+	NetClasses         []NetClassSpec      `yaml:"net_classes,omitempty" json:"net_classes,omitempty"`
+	Zones              []ZoneSpec          `yaml:"zones,omitempty" json:"zones,omitempty"`
+	Placements         []PlacementSpec     `yaml:"placements,omitempty" json:"placements,omitempty"`
+	Keepouts           []KeepoutSpec       `yaml:"keepouts,omitempty" json:"keepouts,omitempty"`
+}
+
+type MountingHolesSpec struct {
+	Enabled *bool            `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Size    string           `yaml:"size,omitempty" json:"size,omitempty"`
+	InsetMM *float64         `yaml:"inset_mm,omitempty" json:"inset_mm,omitempty"`
+	Plated  *bool            `yaml:"plated,omitempty" json:"plated,omitempty"`
+	Custom  []CustomHoleSpec `yaml:"custom,omitempty" json:"custom,omitempty"`
+}
+
+type CustomHoleSpec struct {
+	XMM         float64  `yaml:"x_mm" json:"x_mm"`
+	YMM         float64  `yaml:"y_mm" json:"y_mm"`
+	DrillMM     float64  `yaml:"drill_mm" json:"drill_mm"`
+	ClearanceMM *float64 `yaml:"clearance_mm,omitempty" json:"clearance_mm,omitempty"`
 }
 
 type OutlineSpec struct {
@@ -190,6 +241,7 @@ type NetClassSpec struct {
 	ClearanceMM   float64  `yaml:"clearance_mm" json:"clearance_mm"`
 	ViaDrillMM    *float64 `yaml:"via_drill_mm,omitempty" json:"via_drill_mm,omitempty"`
 	ViaDiameterMM *float64 `yaml:"via_diameter_mm,omitempty" json:"via_diameter_mm,omitempty"`
+	VoltageV      *float64 `yaml:"voltage_v,omitempty" json:"voltage_v,omitempty"`
 	Nets          []string `yaml:"nets,omitempty" json:"nets,omitempty"`
 }
 
@@ -229,13 +281,14 @@ type KeepoutSpec struct {
 
 // CompiledNetlist is the canonical, deterministically ordered output of schematic compilation.
 type CompiledNetlist struct {
-	SchemaVersion string             `json:"schema_version"`
-	Metadata      Metadata           `json:"metadata"`
-	PowerRails    []PowerRailSpec    `json:"power_rails,omitempty"`
-	Instances     []CompiledInstance `json:"instances"`
-	Nets          []CompiledNet      `json:"nets"`
-	BOM           []BOMEntry         `json:"bom"`
-	Assertions    []AssertionSpec    `json:"assertions,omitempty"`
+	SchemaVersion string              `json:"schema_version"`
+	Metadata      Metadata            `json:"metadata"`
+	Zones         []SchematicZoneSpec `json:"zones,omitempty"`
+	PowerRails    []PowerRailSpec     `json:"power_rails,omitempty"`
+	Instances     []CompiledInstance  `json:"instances"`
+	Nets          []CompiledNet       `json:"nets"`
+	BOM           []BOMEntry          `json:"bom"`
+	Assertions    []AssertionSpec     `json:"assertions,omitempty"`
 }
 
 type CompiledInstance struct {
@@ -264,6 +317,7 @@ type CompiledPin struct {
 type CompiledNet struct {
 	Name        string   `json:"name"`
 	Class       string   `json:"class"`
+	Scope       string   `json:"scope,omitempty"`
 	Voltage     *float64 `json:"voltage,omitempty"`
 	External    bool     `json:"external,omitempty"`
 	Rationale   string   `json:"rationale,omitempty"`
@@ -439,35 +493,75 @@ type Trace struct {
 
 // RoutedBoard is the canonical physical PCB layout output of Stage 4 placement/routing.
 type RoutedBoard struct {
-	SchemaVersion string            `json:"schema_version"`
-	Metadata      Metadata          `json:"metadata"`
-	Layers        int               `json:"layers"`
-	ThicknessMM   float64           `json:"thickness_mm"`
-	Outline       OutlineSpec       `json:"outline_mm"`
-	DesignRules   DesignRulesSpec   `json:"design_rules"`
-	NetClasses    []NetClassSpec    `json:"net_classes,omitempty"`
-	Zones         []ZoneSpec        `json:"zones,omitempty"`
-	Keepouts      []KeepoutSpec     `json:"keepouts,omitempty"`
-	Footprints    []PlacedFootprint `json:"footprints"`
-	Tracks        []TrackSegment    `json:"tracks"`
-	Vias          []Via             `json:"vias"`
-	Stats         BoardStats        `json:"stats"`
+	SchemaVersion      string              `json:"schema_version"`
+	Metadata           Metadata            `json:"metadata"`
+	Layers             int                 `json:"layers"`
+	ThicknessMM        float64             `json:"thickness_mm"`
+	DesignDate         string              `json:"design_date,omitempty"`
+	AssemblyPreference string              `json:"assembly_preference,omitempty"`
+	Outline            OutlineSpec         `json:"outline_mm"`
+	DesignRules        DesignRulesSpec     `json:"design_rules"`
+	NetClasses         []NetClassSpec      `json:"net_classes,omitempty"`
+	NetVoltages        map[string]float64  `json:"net_voltages,omitempty"`
+	Zones              []ZoneSpec          `json:"zones,omitempty"`
+	Keepouts           []KeepoutSpec       `json:"keepouts,omitempty"`
+	MountingHoles      []BoardMountingHole `json:"mounting_holes,omitempty"`
+	CopperPours        []CopperPourRect    `json:"copper_pours,omitempty"`
+	HVIsolationBoxes   []HVIsolationBox    `json:"hv_isolation_boxes,omitempty"`
+	Footprints         []PlacedFootprint   `json:"footprints"`
+	Tracks             []TrackSegment      `json:"tracks"`
+	Vias               []Via               `json:"vias"`
+	Stats              BoardStats          `json:"stats"`
+}
+
+type BoardMountingHole struct {
+	Name        string  `json:"name"`
+	Size        string  `json:"size"`
+	XMM         float64 `json:"x_mm"`
+	YMM         float64 `json:"y_mm"`
+	DrillMM     float64 `json:"drill_mm"`
+	ClearanceMM float64 `json:"clearance_mm"`
+	Plated      bool    `json:"plated"`
+}
+
+type CopperPourRect struct {
+	Zone  string  `json:"zone"`
+	Layer string  `json:"layer"`
+	Net   string  `json:"net"`
+	X1MM  float64 `json:"x1_mm"`
+	Y1MM  float64 `json:"y1_mm"`
+	X2MM  float64 `json:"x2_mm"`
+	Y2MM  float64 `json:"y2_mm"`
+}
+
+type HVIsolationBox struct {
+	Net         string  `json:"net"`
+	VoltageV    float64 `json:"voltage_v"`
+	ClearanceMM float64 `json:"clearance_mm"`
+	X1MM        float64 `json:"x1_mm"`
+	Y1MM        float64 `json:"y1_mm"`
+	X2MM        float64 `json:"x2_mm"`
+	Y2MM        float64 `json:"y2_mm"`
 }
 
 type PlacedFootprint struct {
-	Ref         string        `json:"ref"`
-	Component   string        `json:"component"`
-	Value       string        `json:"value,omitempty"`
-	Footprint   string        `json:"footprint"`
-	MPN         string        `json:"mpn,omitempty"`
-	DNP         bool          `json:"dnp,omitempty"`
-	XMM         float64       `json:"x_mm"`
-	YMM         float64       `json:"y_mm"`
-	RotationDeg float64       `json:"rotation_deg"`
-	Side        string        `json:"side"`
-	Locked      bool          `json:"locked,omitempty"`
-	CourtyardMM CourtyardSpec `json:"courtyard_mm"`
-	Pads        []BoardPad    `json:"pads"`
+	Ref         string            `json:"ref"`
+	Component   string            `json:"component"`
+	Category    string            `json:"category,omitempty"`
+	SymbolKind  string            `json:"symbol_kind,omitempty"`
+	Value       string            `json:"value,omitempty"`
+	Footprint   string            `json:"footprint"`
+	MPN         string            `json:"mpn,omitempty"`
+	DNP         bool              `json:"dnp,omitempty"`
+	XMM         float64           `json:"x_mm"`
+	YMM         float64           `json:"y_mm"`
+	RotationDeg float64           `json:"rotation_deg"`
+	Side        string            `json:"side"`
+	Locked      bool              `json:"locked,omitempty"`
+	CourtyardMM CourtyardSpec     `json:"courtyard_mm"`
+	PinNames    map[string]string `json:"pin_names,omitempty"`
+	Mechanical  *MechanicalSpec   `json:"mechanical,omitempty"`
+	Pads        []BoardPad        `json:"pads"`
 }
 
 type BoardPad struct {
@@ -514,4 +608,42 @@ type BoardStats struct {
 	BoardAreaMM2       float64  `json:"board_area_mm2"`
 	CourtyardAreaMM2   float64  `json:"courtyard_area_mm2"`
 	UtilizationPct     float64  `json:"utilization_pct"`
+}
+
+// MechanicalSummary holds physical envelope and enclosure cutout documentation for CAD/3D export.
+type MechanicalSummary struct {
+	SchemaVersion  string              `json:"schema_version"`
+	BoardName      string              `json:"board_name"`
+	Revision       string              `json:"revision,omitempty"`
+	DesignDate     string              `json:"design_date,omitempty"`
+	BoardWidthMM   float64             `json:"board_width_mm"`
+	BoardHeightMM  float64             `json:"board_height_mm"`
+	BoardThickMM   float64             `json:"board_thickness_mm"`
+	MaxTopHeightMM float64             `json:"max_top_height_mm"`
+	MaxBotDepthMM  float64             `json:"max_bottom_depth_mm"`
+	TotalHeightMM  float64             `json:"total_height_mm"`
+	MountingHoles  []BoardMountingHole `json:"mounting_holes,omitempty"`
+	Openings       []EnclosureOpening  `json:"openings,omitempty"`
+	STLFiles       []STLArtifact       `json:"stl_files"`
+}
+
+type EnclosureOpening struct {
+	Ref         string  `json:"ref"`
+	Component   string  `json:"component"`
+	Kind        string  `json:"kind"`
+	Face        string  `json:"face"`
+	CenterXMM   float64 `json:"center_x_mm"`
+	CenterYMM   float64 `json:"center_y_mm"`
+	CenterZMM   float64 `json:"center_z_mm"`
+	WidthMM     float64 `json:"width_mm"`
+	HeightMM    float64 `json:"height_mm"`
+	ClearanceMM float64 `json:"clearance_mm"`
+	Notes       string  `json:"notes,omitempty"`
+}
+
+type STLArtifact struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Triangles   int    `json:"triangles"`
+	Description string `json:"description"`
 }

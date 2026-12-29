@@ -284,6 +284,7 @@ func Compile(sch *model.Schematic, comps map[string]*model.Component, source str
 		nets = append(nets, model.CompiledNet{
 			Name:        n.Name,
 			Class:       class,
+			Scope:       n.Scope,
 			Voltage:     voltage,
 			External:    external,
 			Rationale:   n.Rationale,
@@ -314,6 +315,7 @@ func Compile(sch *model.Schematic, comps map[string]*model.Component, source str
 	nl := &model.CompiledNetlist{
 		SchemaVersion: model.APIVersion,
 		Metadata:      sch.Metadata,
+		Zones:         append([]model.SchematicZoneSpec(nil), sch.Spec.Zones...),
 		PowerRails:    rails,
 		Instances:     instances,
 		Nets:          nets,

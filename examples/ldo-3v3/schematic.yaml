@@ -9,6 +9,19 @@ metadata:
 spec:
   libraries:
     - ./components
+  zones:
+    - id: input
+      title: Power Input & Filtering
+      description: External 5V supply connector and bulk input bypass capacitor.
+    - id: regulator
+      title: 3.3V LDO Regulator
+      description: Linear voltage regulation stage (AMS1117-3.3).
+    - id: output
+      title: Output Decoupling & Header
+      description: Stability/decoupling capacitors and regulated 3.3V output header.
+    - id: indicator
+      title: Power Indicator
+      description: Current-limiting resistor and green LED status indicator.
   power_rails:
     - net: "+5V_IN"
       voltage: 5.0

@@ -42,3 +42,17 @@ spec:
         height_mm: 1.7
         shape: round
         drill_mm: 1.0
+  mechanical:
+    role: connector
+    body_mm:
+      width: 2.54
+      length: 5.08
+      height: 8.5
+    pin_height_mm: 3.0
+    enclosure_cutout:
+      kind: connector_access
+      face: top
+      width_mm: 3.6
+      height_mm: 6.2
+      clearance_mm: 0.8
+      notes: 2.54mm 1x2 pin header mating access

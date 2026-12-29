@@ -57,6 +57,70 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		}
 	}
 
+	// DRC012: assembly preference mismatch (SMD vs THT).
+	if rb.AssemblyPreference == "smd" || rb.AssemblyPreference == "tht" {
+		for _, fp := range rb.Footprints {
+			hasTHT := false
+			for _, p := range fp.Pads {
+				if p.ThroughHole {
+					hasTHT = true
+					break
+				}
+			}
+			if rb.AssemblyPreference == "smd" && hasTHT && fp.Category != "connector" {
+				diags = append(diags, diag.Diagnostic{
+					Code:     "DRC012",
+					Severity: diag.SeverityWarning,
+					Message:  fmt.Sprintf("component %s (%s) is through-hole, conflicting with assembly_preference: smd", fp.Ref, fp.Footprint),
+					Location: diag.Location{File: source, Component: fp.Ref},
+				})
+			}
+			if rb.AssemblyPreference == "tht" && !hasTHT {
+				diags = append(diags, diag.Diagnostic{
+					Code:     "DRC012",
+					Severity: diag.SeverityWarning,
+					Message:  fmt.Sprintf("component %s (%s) is SMD, conflicting with assembly_preference: tht", fp.Ref, fp.Footprint),
+					Location: diag.Location{File: source, Component: fp.Ref},
+				})
+			}
+		}
+	}
+
+	// DRC011: mounting hole clearance checks (courtyards, tracks, vias).
+	for _, mh := range rb.MountingHoles {
+		r := mh.ClearanceMM / 2
+		for _, fp := range rb.Footprints {
+			if distPtToRect(mh.XMM, mh.YMM, fp.XMM, fp.YMM, fp.CourtyardMM.Width, fp.CourtyardMM.Height) < r-eps {
+				diags = append(diags, diag.Diagnostic{
+					Code:     "DRC011",
+					Severity: diag.SeverityError,
+					Message:  fmt.Sprintf("footprint %s courtyard encroaches on mounting hole %s (%s clearance Ø%.1fmm)", fp.Ref, mh.Name, mh.Size, mh.ClearanceMM),
+					Location: diag.Location{File: source, Component: fp.Ref},
+				})
+			}
+		}
+		for _, t := range rb.Tracks {
+			if distPtToSeg(mh.XMM, mh.YMM, t.X1MM, t.Y1MM, t.X2MM, t.Y2MM)-t.WidthMM/2 < r-eps {
+				diags = append(diags, diag.Diagnostic{
+					Code:     "DRC011",
+					Severity: diag.SeverityError,
+					Message:  fmt.Sprintf("track on net %q (%s) encroaches on mounting hole %s", t.Net, t.Layer, mh.Name),
+					Location: diag.Location{File: source, Net: t.Net},
+				})
+			}
+		}
+		for _, v := range rb.Vias {
+			if distPt(mh.XMM, mh.YMM, v.XMM, v.YMM)-v.DiameterMM/2 < r-eps {
+				diags = append(diags, diag.Diagnostic{
+					Code:     "DRC011",
+					Severity: diag.SeverityError,
+					Message:  fmt.Sprintf("via on net %q encroaches on mounting hole %s", v.Net, mh.Name),
+					Location: diag.Location{File: source, Net: v.Net},
+				})
+			}
+		}
+	}
+
 	// DRC006 (courtyard overlap), DRC008 (outside outline), DRC005 (keepout overlap).
 	for i, fp := range rb.Footprints {
 		x1 := fp.XMM - fp.CourtyardMM.Width/2
@@ -201,11 +265,17 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 		}
 	}
 
-	// DRC003: copper-to-copper clearance violations across different nets.
+	// DRC003 / DRC010: copper-to-copper clearance violations across different nets.
+	clearanceCode := func(a, b string) string {
+		if rb.NetVoltages != nil {
+			if math.Abs(rb.NetVoltages[a]) >= 100.0 || math.Abs(rb.NetVoltages[b]) >= 100.0 {
+				return "DRC010"
+			}
+		}
+		return "DRC003"
+	}
 	reqClr := func(a, b string) float64 {
-		ca := ruleForNet(rules, dr, a).clearanceMM
-		cb := ruleForNet(rules, dr, b).clearanceMM
-		return math.Max(dr.MinClearanceMM, math.Max(ca, cb))
+		return requiredNetClearance(rb, rules, a, b)
 	}
 
 	// Pad-to-Pad.
@@ -219,7 +289,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distPadToPad(a.pad, b.pad)
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(a.pad.Net, b.pad.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: pad %s.%s (%s) to %s.%s (%s) = %.3fmm < %.3fmm", a.ref, a.pad.Number, a.pad.Net, b.ref, b.pad.Number, b.pad.Net, got, need),
 					Location: diag.Location{File: source, Component: a.ref, Pin: a.pad.Number, Net: a.pad.Net},
@@ -238,7 +308,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distSegToPad(t, pi.pad)
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(t.Net, pi.pad.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: track (%s, %s) to pad %s.%s (%s) = %.3fmm < %.3fmm", t.Net, t.Layer, pi.ref, pi.pad.Number, pi.pad.Net, got, need),
 					Location: diag.Location{File: source, Component: pi.ref, Pin: pi.pad.Number, Net: t.Net},
@@ -258,7 +328,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distSegToSeg(a.X1MM, a.Y1MM, a.X2MM, a.Y2MM, b.X1MM, b.Y1MM, b.X2MM, b.Y2MM) - a.WidthMM/2 - b.WidthMM/2
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(a.Net, b.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: track %s to %s (%s) = %.3fmm < %.3fmm", a.Net, b.Net, a.Layer, got, need),
 					Location: diag.Location{File: source, Net: a.Net},
@@ -277,7 +347,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distViaToPad(v, pi.pad)
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(v.Net, pi.pad.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: via (%s) to pad %s.%s (%s) = %.3fmm < %.3fmm", v.Net, pi.ref, pi.pad.Number, pi.pad.Net, got, need),
 					Location: diag.Location{File: source, Component: pi.ref, Pin: pi.pad.Number, Net: v.Net},
@@ -292,7 +362,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distViaToSeg(v, t)
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(v.Net, t.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: via (%s) to track (%s, %s) = %.3fmm < %.3fmm", v.Net, t.Net, t.Layer, got, need),
 					Location: diag.Location{File: source, Net: v.Net},
@@ -308,7 +378,7 @@ func CheckDRC(rb *model.RoutedBoard, source string) []diag.Diagnostic {
 			got := distPt(v.XMM, v.YMM, ov.XMM, ov.YMM) - v.DiameterMM/2 - ov.DiameterMM/2
 			if got < need-eps {
 				diags = append(diags, diag.Diagnostic{
-					Code:     "DRC003",
+					Code:     clearanceCode(v.Net, ov.Net),
 					Severity: diag.SeverityError,
 					Message:  fmt.Sprintf("clearance violation: via %s to via %s = %.3fmm < %.3fmm", v.Net, ov.Net, got, need),
 					Location: diag.Location{File: source, Net: v.Net},

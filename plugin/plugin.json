@@ -2,7 +2,7 @@
   "name": "robotfab",
   "displayName": "robotfab",
   "description": "AI-first, text-based EDA toolkit for collaborative circuit design: validate YAML manifests, run ERC, headless ngspice simulation, 2-layer PCB placement/routing/DRC, and Gerber/Excellon/CPL export.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "suggestedPrompts": [
     "Inspect examples/ldo-3v3 and summarize the schematic, simulation margins, and PCB layout",
     "Resize the PCB outline or adjust component placements in examples/ldo-3v3/board.yaml, re-run DRC, and rebuild the review bundle",
