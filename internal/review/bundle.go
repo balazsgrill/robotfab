@@ -231,7 +231,7 @@ func GenerateHTML(in BundleInput) string {
 	fmt.Fprintf(&b, "<title>%s (%s) — robotfab Review</title>\n", html.EscapeString(nl.Metadata.Name), html.EscapeString(rev))
 	b.WriteString(`<style>
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 24px; background: #F1F5F9; color: #0F172A; line-height: 1.5; }
-.container { max-width: 1200px; margin: 0 auto; }
+.container { max-width: 1440px; margin: 0 auto; }
 header { background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 10px; padding: 20px 24px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 h1 { margin: 0; font-size: 1.5rem; }
 h2 { margin: 0 0 12px; font-size: 1.15rem; color: #1E293B; }
@@ -243,6 +243,11 @@ h2 { margin: 0 0 12px; font-size: 1.15rem; color: #1E293B; }
 section { background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 10px; padding: 20px 24px; margin-bottom: 20px; }
 .svg-wrap { overflow-x: auto; border: 1px solid #E2E8F0; border-radius: 6px; padding: 8px; background: #FFFFFF; }
 .svg-wrap svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.svg-wrap.svg-full svg { max-width: none; }
+.sec-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.sec-head h2 { margin: 0; }
+.zoom-btn { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px; padding: 4px 10px; font-size: 0.82rem; font-weight: 600; color: #334155; cursor: pointer; }
+.zoom-btn:hover { background: #E2E8F0; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #E2E8F0; vertical-align: top; }
 th { background: #F8FAFC; font-weight: 600; color: #334155; }
@@ -261,7 +266,7 @@ footer { text-align: center; color: #64748B; font-size: 0.82rem; margin-top: 12p
 	}
 	fmt.Fprintf(&b, "</div><div><span class=\"badge %s\">ERC: %s</span></div></header>\n", badgeClass, html.EscapeString(badgeText))
 
-	b.WriteString("<section><h2>Schematic</h2><div class=\"svg-wrap\">")
+	b.WriteString(`<section><div class="sec-head"><h2>Schematic</h2><button type="button" class="zoom-btn" onclick="var w=this.closest('section').querySelector('.svg-wrap');w.classList.toggle('svg-full');this.textContent=w.classList.contains('svg-full')?'Fit Width':'Toggle 100% Zoom';">Toggle 100% Zoom</button></div><div class="svg-wrap">`)
 	b.WriteString(in.SchematicSVG)
 	b.WriteString("</div></section>\n")
 

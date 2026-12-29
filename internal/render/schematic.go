@@ -42,12 +42,15 @@ type zoneFrame struct {
 	w, h  int
 }
 
+const icHeaderH = 26
+
 // RenderSchematicSVG produces a deterministic, zone-separated SVG schematic with:
-//   - Dashed functional zone frames ordered by spec.zones (or logical flow)
-//   - Direct orthogonal wires for local (intra-zone) signal nets
-//   - Named net-label tag flags for inter-zone / explicitly named nets
-//   - Power flags and 3-bar GND symbols for power/ground rails
-//   - Explicit 'X' no-connect markers on every unconnected pin
+//   - Dashed functional zone frames wrapped into balanced multi-row grids
+//   - Connectivity-ordered component placement inside each zone
+//   - Dynamic 4-side IC sizing with dedicated header bar (no pin/label collisions)
+//   - Obstacle-aware orthogonal routing for local (intra-zone) signal nets
+//   - Named net-label tag flags sized into guaranteed collision-free gutters
+//   - Power flags, 3-bar GND symbols, and red 'X' no-connect markers
 func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Component, ercDiags []diag.Diagnostic) string {
 	netByName := make(map[string]model.CompiledNet, len(nl.Nets))
 	for _, n := range nl.Nets {
@@ -99,6 +102,30 @@ func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Compo
 		}
 	}
 
+	// Classify non-power, non-ground signal nets as local (intra-zone) vs named (inter-zone).
+	isNamedNet := make(map[string]bool, len(nl.Nets))
+	for _, net := range nl.Nets {
+		if net.Class == "ground" || net.Class == "power" {
+			continue
+		}
+		if net.Scope == "local" {
+			isNamedNet[net.Name] = false
+			continue
+		}
+		if net.Scope == "named" {
+			isNamedNet[net.Name] = true
+			continue
+		}
+		// Auto scope: cross-zone nets or single-pin nets become named labels.
+		zones := make(map[string]bool)
+		for _, c := range net.Connections {
+			if z, ok := zoneOfRef[c.Ref]; ok {
+				zones[z] = true
+			}
+		}
+		isNamedNet[net.Name] = len(zones) > 1 || net.External
+	}
+
 	// Order zones deterministically: declared order first, then logical flow priority, then alphabetical.
 	flowRank := map[string]int{
 		"input":        0,
@@ -138,30 +165,44 @@ func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Compo
 		return a < b
 	})
 
-	// Layout zones side-by-side in clean columns.
+	// Layout zones in a multi-row grid with exact flag/label clearance and obstacle-free corridors.
 	const (
-		outerMarginX = 48
-		outerTopY    = 84
-		zonePadX     = 84
-		zonePadTop   = 64
-		zonePadBot   = 58
-		zoneGapX     = 44
-		itemGapY     = 175
-		itemGapX     = 190
+		outerMarginX   = 48
+		outerTopY      = 84
+		zonePadTop     = 48
+		zonePadBot     = 46
+		zoneGapX       = 44
+		zoneGapY       = 44
+		leftChannelW   = 40
+		centerChannelW = 100
+		rightChannelW  = 40
+		rowGutterY     = 46
+		maxRowW        = 2200
 	)
 
-	var placed []*placedComp
-	var frames []zoneFrame
-	pinLookup := make(map[string]pinPos)
+	type plannedComp struct {
+		inst   model.CompiledInstance
+		def    *model.Component
+		sym    string
+		vert   bool
+		sc     int
+		relCX  int
+		relCY  int
+		extL   int
+		extR   int
+		extT   int
+		extB   int
+	}
+	type zonePlan struct {
+		id    string
+		title string
+		w, h  int
+		comps []plannedComp
+	}
 
-	curX := outerMarginX
-	maxZoneH := 0
-
-	for _, zid := range zoneIDs {
-		insts := zoneBuckets[zid]
-		sort.Slice(insts, func(i, j int) bool {
-			return insts[i].Ref < insts[j].Ref
-		})
+	plans := make([]zonePlan, 0, len(zoneIDs))
+	for zIdx, zid := range zoneIDs {
+		insts := orderZoneComponents(zoneBuckets[zid], nl.Nets, netByName, isNamedNet, comps)
 
 		// Use 1 column for <= 3 parts, 2 columns for larger zones.
 		subCols := 1
@@ -173,96 +214,225 @@ func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Compo
 			rows = 1
 		}
 
-		zw := zonePadX*2 + (subCols-1)*itemGapX + 120
-		zh := zonePadTop + zonePadBot + (rows-1)*itemGapY + 90
-		if zh < 290 {
-			zh = 290
-		}
-		if zh > maxZoneH {
-			maxZoneH = zh
-		}
-
-		title := zoneTitle[zid]
-		if title == "" {
-			title = formatZoneTitle(zid)
-		}
-		frames = append(frames, zoneFrame{
-			id:    zid,
-			title: title,
-			x:     curX,
-			y:     outerTopY,
-			w:     zw,
-			h:     zh,
-		})
+		// Measure every component's exact body + flag + label extents per sub-column.
+		maxExtL := make([]int, subCols)
+		maxExtR := make([]int, subCols)
+		pComps := make([]plannedComp, 0, len(insts))
 
 		for idx, inst := range insts {
 			sc := idx / rows
-			sr := idx % rows
-			cx := curX + zonePadX + 60 + sc*itemGapX
-			cy := outerTopY + zonePadTop + 56 + sr*itemGapY
-
 			def := comps[inst.Component]
 			symKind := "generic"
 			if def != nil && def.Spec.Symbol.Kind != "" {
 				symKind = def.Spec.Symbol.Kind
 			}
-			pc := &placedComp{
-				inst:     inst,
-				comp:     def,
-				symKind:  symKind,
-				zoneID:   zid,
-				cx:       cx,
-				cy:       cy,
-				vertical: isVertical[inst.Ref],
+			faceRight := zIdx == 0 && sc == 0
+			extL, extR, extT, extB := computeComponentExtents(inst, def, netByName, isNamedNet, isVertical[inst.Ref], symKind, faceRight)
+			if extL > maxExtL[sc] {
+				maxExtL[sc] = extL
 			}
-			assignComponentGeometry(pc, netByName, sc == 0 && zid == zoneIDs[0])
-			placed = append(placed, pc)
-			for _, pp := range pc.pins {
-				pinLookup[pp.ref+"\x00"+pp.pinNum] = pp
+			if extR > maxExtR[sc] {
+				maxExtR[sc] = extR
 			}
+			pComps = append(pComps, plannedComp{
+				inst: inst,
+				def:  def,
+				sym:  symKind,
+				vert: isVertical[inst.Ref],
+				sc:   sc,
+				extL: extL,
+				extR: extR,
+				extT: extT,
+				extB: extB,
+			})
 		}
 
-		curX += zw + zoneGapX
+		colCenter := make([]int, subCols)
+		colCenter[0] = leftChannelW + maxExtL[0]
+		if subCols == 2 {
+			colCenter[1] = colCenter[0] + maxExtR[0] + centerChannelW + maxExtL[1]
+		}
+		zw := colCenter[subCols-1] + maxExtR[subCols-1] + rightChannelW
+
+		colY := make([]int, subCols)
+		for c := 0; c < subCols; c++ {
+			colY[c] = zonePadTop
+		}
+		for i := range pComps {
+			pc := &pComps[i]
+			pc.relCX = colCenter[pc.sc]
+			pc.relCY = colY[pc.sc] + pc.extT
+			colY[pc.sc] = pc.relCY + pc.extB + rowGutterY
+		}
+
+		maxColY := zonePadTop
+		for _, cyEnd := range colY {
+			yEnd := cyEnd - rowGutterY
+			if yEnd > maxColY {
+				maxColY = yEnd
+			}
+		}
+		zh := maxInt(290, maxColY+zonePadBot)
+
+		title := zoneTitle[zid]
+		if title == "" {
+			title = formatZoneTitle(zid)
+		}
+		plans = append(plans, zonePlan{
+			id:    zid,
+			title: title,
+			w:     zw,
+			h:     zh,
+			comps: pComps,
+		})
 	}
 
-	// Vertically center shorter zone frames? Keep top-aligned with uniform outer height.
-	for i := range frames {
-		frames[i].h = maxZoneH
+	// Wrap zones into balanced rows constrained by maxRowW.
+	var zoneRows [][]zonePlan
+	curRowW := 0
+	for _, zp := range plans {
+		if len(zoneRows) == 0 {
+			zoneRows = append(zoneRows, []zonePlan{zp})
+			curRowW = zp.w
+			continue
+		}
+		if curRowW+zoneGapX+zp.w > maxRowW {
+			zoneRows = append(zoneRows, []zonePlan{zp})
+			curRowW = zp.w
+		} else {
+			last := len(zoneRows) - 1
+			zoneRows[last] = append(zoneRows[last], zp)
+			curRowW += zoneGapX + zp.w
+		}
 	}
 
-	canvasW := curX - zoneGapX + outerMarginX
-	if canvasW < 980 {
-		canvasW = 980
-	}
-	canvasH := outerTopY + maxZoneH + 106
-	if canvasH < 520 {
-		canvasH = 520
+	var placed []*placedComp
+	var frames []zoneFrame
+	compsByZone := make(map[string][]*placedComp, len(plans))
+	pinLookup := make(map[string]pinPos)
+
+	curY := outerTopY
+	maxRowUsedW := 0
+	for rowIdx, row := range zoneRows {
+		rowMaxH := 0
+		for _, zp := range row {
+			if zp.h > rowMaxH {
+				rowMaxH = zp.h
+			}
+		}
+		curX := outerMarginX
+		for colInRow, zp := range row {
+			frames = append(frames, zoneFrame{
+				id:    zp.id,
+				title: zp.title,
+				x:     curX,
+				y:     curY,
+				w:     zp.w,
+				h:     rowMaxH,
+			})
+			for _, pcSpec := range zp.comps {
+				pc := &placedComp{
+					inst:     pcSpec.inst,
+					comp:     pcSpec.def,
+					symKind:  pcSpec.sym,
+					zoneID:   zp.id,
+					cx:       curX + pcSpec.relCX,
+					cy:       curY + pcSpec.relCY,
+					vertical: pcSpec.vert,
+				}
+				faceRight := rowIdx == 0 && colInRow == 0 && pcSpec.sc == 0
+				assignComponentGeometry(pc, netByName, faceRight)
+				placed = append(placed, pc)
+				compsByZone[zp.id] = append(compsByZone[zp.id], pc)
+				for _, pp := range pc.pins {
+					pinLookup[pp.ref+"\x00"+pp.pinNum] = pp
+				}
+			}
+			curX += zp.w + zoneGapX
+		}
+		rowUsedW := curX - zoneGapX - outerMarginX
+		if rowUsedW > maxRowUsedW {
+			maxRowUsedW = rowUsedW
+		}
+		curY += rowMaxH + zoneGapY
 	}
 
-	// Classify non-power, non-ground signal nets as local (intra-zone) vs named (inter-zone).
-	isNamedNet := make(map[string]bool, len(nl.Nets))
+	canvasW := maxInt(980, maxRowUsedW+outerMarginX*2)
+	canvasH := maxInt(520, curY-zoneGapY+106)
+
+	// Draw flags into a buffer while collecting exact flag obstacle boxes per zone.
+	var flagsBuf strings.Builder
+	flagBoxesByZone := make(map[string][]box, len(frames))
 	for _, net := range nl.Nets {
-		if net.Class == "ground" || net.Class == "power" {
-			continue
-		}
-		if net.Scope == "local" {
-			isNamedNet[net.Name] = false
-			continue
-		}
-		if net.Scope == "named" {
-			isNamedNet[net.Name] = true
-			continue
-		}
-		// Auto scope: cross-zone nets or single-pin nets become named labels.
-		zones := make(map[string]bool)
 		for _, c := range net.Connections {
-			if z, ok := zoneOfRef[c.Ref]; ok {
-				zones[z] = true
+			pp, ok := pinLookup[c.Ref+"\x00"+c.PinNumber]
+			if !ok {
+				continue
+			}
+			zid := zoneOfRef[c.Ref]
+			switch {
+			case net.Class == "ground":
+				fb := drawGroundFlag(&flagsBuf, pp)
+				flagBoxesByZone[zid] = append(flagBoxesByZone[zid], fb)
+			case net.Class == "power":
+				fb := drawPowerFlag(&flagsBuf, pp, net.Name)
+				flagBoxesByZone[zid] = append(flagBoxesByZone[zid], fb)
+			case isNamedNet[net.Name]:
+				fb := drawNetLabelFlag(&flagsBuf, pp, net.Name)
+				flagBoxesByZone[zid] = append(flagBoxesByZone[zid], fb)
 			}
 		}
-		isNamedNet[net.Name] = len(zones) > 1 || net.External
 	}
 
+	// Draw component symbols into a buffer while collecting Ref/Value label obstacle boxes per zone.
+	var compsBuf strings.Builder
+	labelBoxesByZone := make(map[string][]box, len(frames))
+	for _, pc := range placed {
+		if lb, ok := drawSymbol(&compsBuf, pc); ok {
+			labelBoxesByZone[pc.zoneID] = append(labelBoxesByZone[pc.zoneID], lb)
+		}
+		for _, pp := range pc.pins {
+			if pp.net == "" {
+				drawNoConnectX(&compsBuf, pp)
+			}
+		}
+	}
+
+	// Collect local intra-zone nets and route them with obstacle-aware orthogonal A*.
+	signalColors := []string{"#15803D", "#1D4ED8", "#7C3AED", "#0F766E", "#B45309"}
+	localNetsByZone := make(map[string][]localNetSpec, len(frames))
+	for ni, net := range nl.Nets {
+		if net.Class == "ground" || net.Class == "power" || isNamedNet[net.Name] {
+			continue
+		}
+		if len(net.Connections) < 2 {
+			continue
+		}
+		color := signalColors[ni%len(signalColors)]
+		ptsByZone := make(map[string][]pinPos)
+		for _, c := range net.Connections {
+			if pp, ok := pinLookup[c.Ref+"\x00"+c.PinNumber]; ok {
+				zid := zoneOfRef[c.Ref]
+				ptsByZone[zid] = append(ptsByZone[zid], pp)
+			}
+		}
+		for zid, pts := range ptsByZone {
+			if len(pts) >= 2 {
+				localNetsByZone[zid] = append(localNetsByZone[zid], localNetSpec{
+					name:  net.Name,
+					color: color,
+					pts:   pts,
+				})
+			}
+		}
+	}
+
+	var wiresBuf, wireLabelsBuf strings.Builder
+	for _, zf := range frames {
+		routeZoneNets(&wiresBuf, &wireLabelsBuf, zf, compsByZone[zf.id], localNetsByZone[zf.id], flagBoxesByZone[zf.id], labelBoxesByZone[zf.id])
+	}
+
+	// Assemble final SVG in strict visual z-order.
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">`, canvasW, canvasH, canvasW, canvasH)
 	b.WriteByte('\n')
@@ -284,66 +454,26 @@ func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Compo
 	}
 	b.WriteByte('\n')
 
-	// 1. Draw dashed functional zone frames.
+	// 1. Dashed functional zone frames.
 	for _, zf := range frames {
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="%d" rx="8" fill="#F8FAFC" fill-opacity="0.65" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="6,4"/>`, zf.x, zf.y, zf.w, zf.h)
 		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#475569">%s</text>`, zf.x+12, zf.y+20, html.EscapeString(strings.ToUpper(zf.title)))
 		b.WriteByte('\n')
 	}
 
-	// 2. Route local (intra-zone) signal nets directly inside their zone.
-	signalColors := []string{"#15803D", "#1D4ED8", "#7C3AED", "#0F766E", "#B45309"}
-	channelOffset := 0
-	for ni, net := range nl.Nets {
-		if net.Class == "ground" || net.Class == "power" || isNamedNet[net.Name] {
-			continue
-		}
-		if len(net.Connections) < 2 {
-			continue
-		}
-		color := signalColors[ni%len(signalColors)]
-		pts := make([]pinPos, 0, len(net.Connections))
-		for _, c := range net.Connections {
-			if pp, ok := pinLookup[c.Ref+"\x00"+c.PinNumber]; ok {
-				pts = append(pts, pp)
-			}
-		}
-		if len(pts) < 2 {
-			continue
-		}
-		routeSignalNet(&b, net.Name, pts, color, channelOffset)
-		channelOffset++
-	}
+	// 2. Obstacle-aware routed local wires & junction dots.
+	b.WriteString(wiresBuf.String())
 
-	// 3. Draw power flags, GND symbols, and named inter-zone net-label flags.
-	for _, net := range nl.Nets {
-		for _, c := range net.Connections {
-			pp, ok := pinLookup[c.Ref+"\x00"+c.PinNumber]
-			if !ok {
-				continue
-			}
-			switch {
-			case net.Class == "ground":
-				drawGroundFlag(&b, pp)
-			case net.Class == "power":
-				drawPowerFlag(&b, pp, net.Name)
-			case isNamedNet[net.Name]:
-				drawNetLabelFlag(&b, pp, net.Name)
-			}
-		}
-	}
+	// 3. Power flags, GND flags, and named inter-zone net-label flags.
+	b.WriteString(flagsBuf.String())
 
-	// 4. Draw component symbols and explicit 'X' markers on unconnected pins.
-	for _, pc := range placed {
-		drawSymbol(&b, pc)
-		for _, pp := range pc.pins {
-			if pp.net == "" {
-				drawNoConnectX(&b, pp)
-			}
-		}
-	}
+	// 4. Component symbols and explicit 'X' no-connect markers.
+	b.WriteString(compsBuf.String())
 
-	// 5. Title block (bottom-right, deterministic, no timestamps).
+	// 5. Local wire net-label pills (drawn on top for crisp legibility).
+	b.WriteString(wireLabelsBuf.String())
+
+	// 6. Title block (bottom-right, deterministic, no timestamps).
 	errs, warns, _ := diag.Counts(ercDiags)
 	ercLabel := fmt.Sprintf("ERC: PASS (%dW)", warns)
 	ercBG, ercFG := "#DCFCE7", "#166534"
@@ -371,6 +501,100 @@ func RenderSchematicSVG(nl *model.CompiledNetlist, comps map[string]*model.Compo
 	return b.String()
 }
 
+// orderZoneComponents orders components inside a zone by local-signal BFS connectivity
+// so coupled subcircuits sit adjacent instead of being scattered alphabetically.
+func orderZoneComponents(insts []model.CompiledInstance, nets []model.CompiledNet, netByName map[string]model.CompiledNet, isNamedNet map[string]bool, comps map[string]*model.Component) []model.CompiledInstance {
+	if len(insts) <= 2 {
+		out := append([]model.CompiledInstance(nil), insts...)
+		sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
+		return out
+	}
+
+	byRef := make(map[string]model.CompiledInstance, len(insts))
+	adj := make(map[string]map[string]bool, len(insts))
+	for _, inst := range insts {
+		byRef[inst.Ref] = inst
+		adj[inst.Ref] = make(map[string]bool)
+	}
+	for _, net := range nets {
+		if net.Class == "ground" || net.Class == "power" || isNamedNet[net.Name] {
+			continue
+		}
+		var refs []string
+		for _, c := range net.Connections {
+			if _, ok := byRef[c.Ref]; ok {
+				refs = append(refs, c.Ref)
+			}
+		}
+		for i := 0; i < len(refs); i++ {
+			for j := i + 1; j < len(refs); j++ {
+				if refs[i] != refs[j] {
+					adj[refs[i]][refs[j]] = true
+					adj[refs[j]][refs[i]] = true
+				}
+			}
+		}
+	}
+
+	// Deterministic seed priority: connectors first, then ICs/generic, then highest degree, then Ref.
+	seedRank := func(ref string) int {
+		inst := byRef[ref]
+		def := comps[inst.Component]
+		if def != nil && def.Spec.Symbol.Kind == "connector" {
+			return 0
+		}
+		if def != nil && (def.Spec.Symbol.Kind == "ic" || def.Spec.Symbol.Kind == "generic") {
+			return 1
+		}
+		return 2
+	}
+
+	allRefs := make([]string, 0, len(insts))
+	for ref := range byRef {
+		allRefs = append(allRefs, ref)
+	}
+	sort.Slice(allRefs, func(i, j int) bool {
+		ri, rj := seedRank(allRefs[i]), seedRank(allRefs[j])
+		if ri != rj {
+			return ri < rj
+		}
+		di, dj := len(adj[allRefs[i]]), len(adj[allRefs[j]])
+		if di != dj {
+			return di > dj
+		}
+		return allRefs[i] < allRefs[j]
+	})
+
+	visited := make(map[string]bool, len(insts))
+	out := make([]model.CompiledInstance, 0, len(insts))
+	for _, start := range allRefs {
+		if visited[start] {
+			continue
+		}
+		queue := []string{start}
+		visited[start] = true
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			out = append(out, byRef[u])
+			nbrs := make([]string, 0, len(adj[u]))
+			for v := range adj[u] {
+				if !visited[v] {
+					nbrs = append(nbrs, v)
+				}
+			}
+			sort.Strings(nbrs)
+			for _, v := range nbrs {
+				if !visited[v] {
+					visited[v] = true
+					queue = append(queue, v)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func formatZoneTitle(id string) string {
 	s := strings.ReplaceAll(id, "_", " ")
 	s = strings.ReplaceAll(s, "-", " ")
@@ -380,13 +604,179 @@ func formatZoneTitle(id string) string {
 	return s
 }
 
+func splitICPins(pins []model.CompiledPin, comp *model.Component) (left, right, top, bottom []model.CompiledPin) {
+	defSide := make(map[string]string)
+	if comp != nil {
+		for _, sp := range comp.Spec.Pins {
+			defSide[sp.Number] = sp.Side
+		}
+	}
+	for _, p := range pins {
+		switch defSide[p.Number] {
+		case "left":
+			left = append(left, p)
+		case "right":
+			right = append(right, p)
+		case "top":
+			top = append(top, p)
+		case "bottom":
+			bottom = append(bottom, p)
+		default:
+			if p.Type == "power_out" || p.Type == "output" {
+				right = append(right, p)
+			} else if strings.EqualFold(p.Name, "GND") || strings.EqualFold(p.Name, "VSS") {
+				bottom = append(bottom, p)
+			} else {
+				left = append(left, p)
+			}
+		}
+	}
+	return left, right, top, bottom
+}
+
+func roundUpEven10(v int) int {
+	r := ((v + 19) / 20) * 20
+	return r
+}
+
+func computeComponentSize(inst model.CompiledInstance, comp *model.Component, vertical bool, symKind string) (int, int) {
+	pins := inst.Pins
+	switch symKind {
+	case "resistor", "capacitor", "capacitor_polarized", "inductor", "diode", "led":
+		if vertical && len(pins) == 2 {
+			return 34, 68
+		}
+		if len(pins) == 2 {
+			return 74, 34
+		}
+	case "connector":
+		return 64, maxInt(60, len(pins)*28+24)
+	}
+
+	left, right, top, bottom := splitICPins(pins, comp)
+	maxLeftName := 0
+	for _, p := range left {
+		if len(p.Name) > maxLeftName {
+			maxLeftName = len(p.Name)
+		}
+	}
+	maxRightName := 0
+	for _, p := range right {
+		if len(p.Name) > maxRightName {
+			maxRightName = len(p.Name)
+		}
+	}
+	titleLen := maxInt(len(inst.Ref)+len(inst.Value)+3, 10)
+	headerW := titleLen*6 + 24
+	sideW := (maxLeftName+maxRightName)*6 + 44
+	topBotW := maxInt(len(top), len(bottom))*54 + 32
+	w := roundUpEven10(maxInt(124, maxInt(headerW, maxInt(sideW, topBotW))))
+
+	sideRows := maxInt(len(left), len(right))
+	if sideRows < 1 {
+		sideRows = 1
+	}
+	// Reserve icHeaderH at top inside the IC body for Ref + Value.
+	h := roundUpEven10(maxInt(80, icHeaderH+sideRows*34+28))
+	return w, h
+}
+
+func flagProtrusionForPin(netName string, netByName map[string]model.CompiledNet, isNamedNet map[string]bool, side string) int {
+	if netName == "" {
+		return 10
+	}
+	n := netByName[netName]
+	switch {
+	case n.Class == "ground":
+		if side == "left" || side == "right" {
+			return 30
+		}
+		return 34
+	case n.Class == "power":
+		if side == "left" || side == "right" {
+			return 26 + len(netName)*7
+		}
+		return 40
+	case isNamedNet[netName]:
+		if side == "left" || side == "right" {
+			return 20 + len(netName)*6 + 18
+		}
+		return 34
+	default:
+		// Local net wire stub.
+		return 18
+	}
+}
+
+func computeComponentExtents(inst model.CompiledInstance, comp *model.Component, netByName map[string]model.CompiledNet, isNamedNet map[string]bool, vertical bool, symKind string, faceRight bool) (extL, extR, extT, extB int) {
+	w, h := computeComponentSize(inst, comp, vertical, symKind)
+	extL, extR, extT, extB = w/2, w/2, h/2, h/2
+
+	// Ref/Value label extents.
+	lblW := maxInt(len(inst.Ref), len(inst.Value))*7 + 16
+	switch symKind {
+	case "resistor", "capacitor", "capacitor_polarized", "inductor", "diode", "led":
+		if vertical && len(inst.Pins) == 2 {
+			extR = maxInt(extR, 22+lblW)
+			topIdx, botIdx := 0, 1
+			if netByName[inst.Pins[0].Net].Class == "ground" && netByName[inst.Pins[1].Net].Class != "ground" {
+				topIdx, botIdx = 1, 0
+			}
+			extT = maxInt(extT, h/2+flagProtrusionForPin(inst.Pins[topIdx].Net, netByName, isNamedNet, "top"))
+			extB = maxInt(extB, h/2+flagProtrusionForPin(inst.Pins[botIdx].Net, netByName, isNamedNet, "bottom"))
+			return
+		}
+		extT = maxInt(extT, h/2+32)
+		if len(inst.Pins) == 2 {
+			extL = maxInt(extL, w/2+flagProtrusionForPin(inst.Pins[0].Net, netByName, isNamedNet, "left"))
+			extR = maxInt(extR, w/2+flagProtrusionForPin(inst.Pins[1].Net, netByName, isNamedNet, "right"))
+		}
+		return
+	case "connector":
+		extT = maxInt(extT, h/2+32)
+		side := "left"
+		if faceRight {
+			side = "right"
+		}
+		maxFlag := 18
+		for _, p := range inst.Pins {
+			fp := flagProtrusionForPin(p.Net, netByName, isNamedNet, side)
+			if fp > maxFlag {
+				maxFlag = fp
+			}
+		}
+		if side == "right" {
+			extR = maxInt(extR, w/2+maxFlag)
+		} else {
+			extL = maxInt(extL, w/2+maxFlag)
+		}
+		return
+	}
+
+	// IC / generic 4-side component (Ref/Value drawn inside top header bar).
+	left, right, top, bottom := splitICPins(inst.Pins, comp)
+	for _, p := range left {
+		extL = maxInt(extL, w/2+18+flagProtrusionForPin(p.Net, netByName, isNamedNet, "left"))
+	}
+	for _, p := range right {
+		extR = maxInt(extR, w/2+18+flagProtrusionForPin(p.Net, netByName, isNamedNet, "right"))
+	}
+	for _, p := range top {
+		extT = maxInt(extT, h/2+18+flagProtrusionForPin(p.Net, netByName, isNamedNet, "top"))
+	}
+	for _, p := range bottom {
+		extB = maxInt(extB, h/2+18+flagProtrusionForPin(p.Net, netByName, isNamedNet, "bottom"))
+	}
+	return
+}
+
 func assignComponentGeometry(pc *placedComp, netByName map[string]model.CompiledNet, faceRight bool) {
 	pins := pc.inst.Pins
+	pc.w, pc.h = computeComponentSize(pc.inst, pc.comp, pc.vertical, pc.symKind)
 
 	switch pc.symKind {
 	case "resistor", "capacitor", "capacitor_polarized", "inductor", "diode", "led":
 		if pc.vertical && len(pins) == 2 {
-			pc.w, pc.h = 34, 68
 			topIdx, botIdx := 0, 1
 			if netByName[pins[0].Net].Class == "ground" && netByName[pins[1].Net].Class != "ground" {
 				topIdx, botIdx = 1, 0
@@ -397,7 +787,6 @@ func assignComponentGeometry(pc *placedComp, netByName map[string]model.Compiled
 			}
 			return
 		}
-		pc.w, pc.h = 74, 34
 		if len(pins) == 2 {
 			pc.pins = []pinPos{
 				{ref: pc.inst.Ref, pinNum: pins[0].Number, name: pins[0].Name, pType: pins[0].Type, net: pins[0].Net, side: "left", pt: point{pc.cx - pc.w/2, pc.cy}},
@@ -406,8 +795,6 @@ func assignComponentGeometry(pc *placedComp, netByName map[string]model.Compiled
 			return
 		}
 	case "connector":
-		pc.w = 64
-		pc.h = maxInt(60, len(pins)*28+24)
 		side := "left"
 		px := pc.cx - pc.w/2
 		if faceRight {
@@ -421,94 +808,28 @@ func assignComponentGeometry(pc *placedComp, netByName map[string]model.Compiled
 		return
 	}
 
-	var left, right, bottom []model.CompiledPin
-	defSide := make(map[string]string)
-	if pc.comp != nil {
-		for _, sp := range pc.comp.Spec.Pins {
-			defSide[sp.Number] = sp.Side
-		}
-	}
-	for _, p := range pins {
-		s := defSide[p.Number]
-		switch s {
-		case "left":
-			left = append(left, p)
-		case "right":
-			right = append(right, p)
-		case "bottom":
-			bottom = append(bottom, p)
-		default:
-			if p.Type == "power_out" || p.Type == "output" {
-				right = append(right, p)
-			} else if strings.EqualFold(p.Name, "GND") || strings.EqualFold(p.Name, "VSS") {
-				bottom = append(bottom, p)
-			} else {
-				left = append(left, p)
-			}
-		}
-	}
-
-	sideRows := maxInt(len(left), len(right))
-	if sideRows < 1 {
-		sideRows = 1
-	}
-	pc.w = 118
-	pc.h = maxInt(74, sideRows*30+36)
-
+	left, right, top, bottom := splitICPins(pins, pc.comp)
+	bodyTop := pc.cy - pc.h/2
+	sideCenterY := bodyTop + icHeaderH + (pc.h-icHeaderH)/2
 	for i, p := range left {
-		py := pc.cy - ((len(left)-1)*30)/2 + i*30
+		py := sideCenterY - ((len(left)-1)*34)/2 + i*34
 		pc.pins = append(pc.pins, pinPos{ref: pc.inst.Ref, pinNum: p.Number, name: p.Name, pType: p.Type, net: p.Net, side: "left", pt: point{pc.cx - pc.w/2 - 18, py}})
 	}
 	for i, p := range right {
-		py := pc.cy - ((len(right)-1)*30)/2 + i*30
+		py := sideCenterY - ((len(right)-1)*34)/2 + i*34
 		pc.pins = append(pc.pins, pinPos{ref: pc.inst.Ref, pinNum: p.Number, name: p.Name, pType: p.Type, net: p.Net, side: "right", pt: point{pc.cx + pc.w/2 + 18, py}})
 	}
+	for i, p := range top {
+		px := pc.cx - ((len(top)-1)*54)/2 + i*54
+		pc.pins = append(pc.pins, pinPos{ref: pc.inst.Ref, pinNum: p.Number, name: p.Name, pType: p.Type, net: p.Net, side: "top", pt: point{px, pc.cy - pc.h/2 - 18}})
+	}
 	for i, p := range bottom {
-		px := pc.cx - ((len(bottom)-1)*30)/2 + i*30
+		px := pc.cx - ((len(bottom)-1)*54)/2 + i*54
 		pc.pins = append(pc.pins, pinPos{ref: pc.inst.Ref, pinNum: p.Number, name: p.Name, pType: p.Type, net: p.Net, side: "bottom", pt: point{px, pc.cy + pc.h/2 + 18}})
 	}
 }
 
-func routeSignalNet(b *strings.Builder, netName string, pts []pinPos, color string, track int) {
-	sort.Slice(pts, func(i, j int) bool {
-		if pts[i].pt.x != pts[j].pt.x {
-			return pts[i].pt.x < pts[j].pt.x
-		}
-		return pts[i].pt.y < pts[j].pt.y
-	})
-
-	midX := (pts[0].pt.x+pts[len(pts)-1].pt.x)/2 + (track%5-2)*12
-	for _, pp := range pts {
-		fmt.Fprintf(b, `<polyline points="%d,%d %d,%d" fill="none" stroke="%s" stroke-width="2" stroke-linejoin="round"/>`,
-			pp.pt.x, pp.pt.y, midX, pp.pt.y, color)
-		b.WriteByte('\n')
-	}
-
-	minY, maxY := pts[0].pt.y, pts[0].pt.y
-	for _, pp := range pts[1:] {
-		if pp.pt.y < minY {
-			minY = pp.pt.y
-		}
-		if pp.pt.y > maxY {
-			maxY = pp.pt.y
-		}
-	}
-	if minY != maxY {
-		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="2"/>`, midX, minY, midX, maxY, color)
-		b.WriteByte('\n')
-	}
-	if len(pts) >= 3 {
-		for _, pp := range pts {
-			fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="3" fill="%s"/>`, midX, pp.pt.y, color)
-			b.WriteByte('\n')
-		}
-	}
-	fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="600" fill="%s">%s</text>`,
-		midX, minY-6, color, html.EscapeString(netName))
-	b.WriteByte('\n')
-}
-
-func drawNetLabelFlag(b *strings.Builder, pp pinPos, netName string) {
+func drawNetLabelFlag(b *strings.Builder, pp pinPos, netName string) box {
 	x, y := pp.pt.x, pp.pt.y
 	w := len(netName)*6 + 16
 	h := 16
@@ -519,26 +840,33 @@ func drawNetLabelFlag(b *strings.Builder, pp pinPos, netName string) {
 			x-12, y, x-18, y-h/2, x-18-w, y-h/2, x-18-w, y+h/2, x-18, y+h/2)
 		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1E40AF">%s</text>`,
 			x-18-w/2, y+3, html.EscapeString(netName))
+		b.WriteByte('\n')
+		return box{x1: x - 18 - w, y1: y - h/2, x2: x, y2: y + h/2}
 	case "top":
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#1D4ED8" stroke-width="1.8"/>`, x, y, x, y-12)
 		fmt.Fprintf(b, `<rect x="%d" y="%d" width="%d" height="%d" rx="3" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>`,
 			x-w/2, y-12-h, w, h)
 		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1E40AF">%s</text>`,
 			x, y-12-h/2+3, html.EscapeString(netName))
+		b.WriteByte('\n')
+		return box{x1: x - w/2, y1: y - 12 - h, x2: x + w/2, y2: y}
 	case "bottom":
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#1D4ED8" stroke-width="1.8"/>`, x, y, x, y+12)
 		fmt.Fprintf(b, `<rect x="%d" y="%d" width="%d" height="%d" rx="3" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>`,
 			x-w/2, y+12, w, h)
 		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1E40AF">%s</text>`,
 			x, y+12+h/2+3, html.EscapeString(netName))
+		b.WriteByte('\n')
+		return box{x1: x - w/2, y1: y, x2: x + w/2, y2: y + 12 + h}
 	default: // right
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#1D4ED8" stroke-width="1.8"/>`, x, y, x+12, y)
 		fmt.Fprintf(b, `<polygon points="%d,%d %d,%d %d,%d %d,%d %d,%d" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>`,
 			x+12, y, x+18, y-h/2, x+18+w, y-h/2, x+18+w, y+h/2, x+18, y+h/2)
 		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1E40AF">%s</text>`,
 			x+18+w/2, y+3, html.EscapeString(netName))
+		b.WriteByte('\n')
+		return box{x1: x, y1: y - h/2, x2: x + 18 + w, y2: y + h/2}
 	}
-	b.WriteByte('\n')
 }
 
 func drawNoConnectX(b *strings.Builder, pp pinPos) {
@@ -550,7 +878,7 @@ func drawNoConnectX(b *strings.Builder, pp pinPos) {
 	b.WriteByte('\n')
 }
 
-func drawGroundFlag(b *strings.Builder, pp pinPos) {
+func drawGroundFlag(b *strings.Builder, pp pinPos) box {
 	x, y := pp.pt.x, pp.pt.y
 	gx, gy := x, y+18
 	switch pp.side {
@@ -571,13 +899,16 @@ func drawGroundFlag(b *strings.Builder, pp pinPos) {
 	fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, gx-6, gy+4, gx+6, gy+4)
 	fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.5"/>`, gx-3, gy+8, gx+3, gy+8)
 	b.WriteByte('\n')
+	return box{x1: minInt(x, gx-10), y1: minInt(y, gy), x2: maxInt(x, gx+10), y2: maxInt(y, gy+8)}
 }
 
-func drawPowerFlag(b *strings.Builder, pp pinPos, netName string) {
+func drawPowerFlag(b *strings.Builder, pp pinPos, netName string) box {
 	x, y := pp.pt.x, pp.pt.y
 	fx, fy := x, y-22
 	anchor := "middle"
 	labelX, labelY := fx, fy-7
+	lw := len(netName)*6 + 8
+	var bb box
 	switch pp.side {
 	case "left":
 		fx, fy = x-18, y
@@ -585,40 +916,51 @@ func drawPowerFlag(b *strings.Builder, pp pinPos, netName string) {
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="2.2"/>`, fx, fy-7, fx, fy+7)
 		anchor = "end"
 		labelX, labelY = fx-5, fy+3
+		bb = box{x1: fx - 5 - lw, y1: fy - 9, x2: x, y2: fy + 9}
 	case "right":
 		fx, fy = x+18, y
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="1.8"/>`, x, y, fx, fy)
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="2.2"/>`, fx, fy-7, fx, fy+7)
 		anchor = "start"
 		labelX, labelY = fx+5, fy+3
+		bb = box{x1: x, y1: fy - 9, x2: fx + 5 + lw, y2: fy + 9}
 	case "bottom":
 		fx, fy = x, y+18
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="1.8"/>`, x, y, fx, fy)
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="2.2"/>`, fx-8, fy, fx+8, fy)
 		labelY = fy + 13
+		bb = box{x1: fx - maxInt(8, lw/2), y1: y, x2: fx + maxInt(8, lw/2), y2: fy + 16}
 	default:
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#DC2626" stroke-width="1.8"/>`, x, y, fx, fy)
 		fmt.Fprintf(b, `<polyline points="%d,%d %d,%d %d,%d" fill="none" stroke="#DC2626" stroke-width="2"/>`, fx-6, fy+5, fx, fy-2, fx+6, fy+5)
+		bb = box{x1: fx - maxInt(6, lw/2), y1: fy - 18, x2: fx + maxInt(6, lw/2), y2: y}
 	}
 	b.WriteByte('\n')
 	fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="%s" font-size="10" font-weight="700" fill="#B91C1C">%s</text>`, labelX, labelY, anchor, html.EscapeString(netName))
 	b.WriteByte('\n')
+	return bb
 }
 
-func drawSymbol(b *strings.Builder, pc *placedComp) {
+func drawSymbol(b *strings.Builder, pc *placedComp) (box, bool) {
 	cx, cy := pc.cx, pc.cy
+	var lblBox box
+	hasLbl := false
+	lblW := maxInt(len(pc.inst.Ref), len(pc.inst.Value))*7 + 4
+
 	switch pc.symKind {
 	case "resistor":
 		if pc.vertical {
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx, cy-pc.h/2, cx, cy-16)
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx, cy+16, cx, cy+pc.h/2)
-			fmt.Fprintf(b, `<rect x="%d" y="%d" width="14" height="32" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>`, cx-7, cy-16)
+			fmt.Fprintf(b, `<rect class="comp-body" data-ref="%s" x="%d" y="%d" width="14" height="32" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>`, html.EscapeString(pc.inst.Ref), cx-7, cy-16)
 			drawSideLabel(b, cx+14, cy, "start", pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx + 12, cy - 14, cx + 14 + lblW, cy + 14}, true
 		} else {
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx-pc.w/2, cy, cx-18, cy)
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx+18, cy, cx+pc.w/2, cy)
-			fmt.Fprintf(b, `<rect x="%d" y="%d" width="36" height="14" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>`, cx-18, cy-7)
+			fmt.Fprintf(b, `<rect class="comp-body" data-ref="%s" x="%d" y="%d" width="36" height="14" fill="#FFFFFF" stroke="#0F172A" stroke-width="2"/>`, html.EscapeString(pc.inst.Ref), cx-18, cy-7)
 			drawTopLabel(b, cx, cy-14, pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx - lblW/2, cy - 36, cx + lblW/2, cy - 12}, true
 		}
 	case "capacitor", "capacitor_polarized":
 		pol := pc.symKind == "capacitor_polarized"
@@ -631,6 +973,7 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 				fmt.Fprintf(b, `<text x="%d" y="%d" font-size="11" font-weight="700" fill="#0F172A">+</text>`, cx+9, cy-10)
 			}
 			drawSideLabel(b, cx+16, cy, "start", pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx + 14, cy - 14, cx + 16 + lblW, cy + 14}, true
 		} else {
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx-pc.w/2, cy, cx-5, cy)
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx+5, cy, cx+pc.w/2, cy)
@@ -640,6 +983,7 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 				fmt.Fprintf(b, `<text x="%d" y="%d" font-size="11" font-weight="700" fill="#0F172A">+</text>`, cx-16, cy-10)
 			}
 			drawTopLabel(b, cx, cy-18, pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx - lblW/2, cy - 40, cx + lblW/2, cy - 16}, true
 		}
 	case "led", "diode":
 		isLED := pc.symKind == "led"
@@ -653,12 +997,14 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 				fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#16A34A" stroke-width="1.4"/>`, cx+10, cy+5, cx+18, cy+13)
 			}
 			drawSideLabel(b, cx+22, cy, "start", pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx + 20, cy - 14, cx + 22 + lblW, cy + 14}, true
 		} else {
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx-pc.w/2, cy, cx-9, cy)
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx+9, cy, cx+pc.w/2, cy)
 			fmt.Fprintf(b, `<polygon points="%d,%d %d,%d %d,%d" fill="#DCFCE7" stroke="#0F172A" stroke-width="2"/>`, cx-9, cy-10, cx-9, cy+10, cx+9, cy)
 			fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="2.2"/>`, cx+9, cy-10, cx+9, cy+10)
 			drawTopLabel(b, cx, cy-16, pc.inst.Ref, pc.inst.Value)
+			lblBox, hasLbl = box{cx - lblW/2, cy - 38, cx + lblW/2, cy - 14}, true
 		}
 	case "inductor":
 		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, cx-pc.w/2, cy, cx-24, cy)
@@ -666,10 +1012,12 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 		fmt.Fprintf(b, `<path d="M %d %d A 6 6 0 0 1 %d %d A 6 6 0 0 1 %d %d A 6 6 0 0 1 %d %d A 6 6 0 0 1 %d %d" fill="none" stroke="#0F172A" stroke-width="2"/>`,
 			cx-24, cy, cx-12, cy, cx, cy, cx+12, cy, cx+24, cy)
 		drawTopLabel(b, cx, cy-14, pc.inst.Ref, pc.inst.Value)
+		lblBox, hasLbl = box{cx - lblW/2, cy - 36, cx + lblW/2, cy - 12}, true
 	case "connector":
 		bx, by := cx-pc.w/2, cy-pc.h/2
-		fmt.Fprintf(b, `<rect x="%d" y="%d" width="%d" height="%d" rx="4" fill="#F1F5F9" stroke="#0F172A" stroke-width="2"/>`, bx, by, pc.w, pc.h)
+		fmt.Fprintf(b, `<rect class="comp-body" data-ref="%s" x="%d" y="%d" width="%d" height="%d" rx="4" fill="#F1F5F9" stroke="#0F172A" stroke-width="2"/>`, html.EscapeString(pc.inst.Ref), bx, by, pc.w, pc.h)
 		drawTopLabel(b, cx, by-8, pc.inst.Ref, pc.inst.Value)
+		lblBox, hasLbl = box{cx - lblW/2, by - 30, cx + lblW/2, by - 6}, true
 		for _, pp := range pc.pins {
 			if pp.side == "right" {
 				fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="3.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>`, bx+pc.w, pp.pt.y)
@@ -681,9 +1029,15 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 		}
 	default:
 		bx, by := cx-pc.w/2, cy-pc.h/2
-		fmt.Fprintf(b, `<rect x="%d" y="%d" width="%d" height="%d" rx="5" fill="#FFFBEB" stroke="#0F172A" stroke-width="2"/>`, bx, by, pc.w, pc.h)
-		drawTopLabel(b, cx, by-8, pc.inst.Ref, pc.inst.Value)
-		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="10" fill="#475569">%s</text>`, cx, cy+4, html.EscapeString(pc.inst.Component))
+		fmt.Fprintf(b, `<rect class="comp-body" data-ref="%s" x="%d" y="%d" width="%d" height="%d" rx="5" fill="#FFFBEB" stroke="#0F172A" stroke-width="2"/>`, html.EscapeString(pc.inst.Ref), bx, by, pc.w, pc.h)
+		// Crisp header strip inside top of IC/generic box keeps Ref/Value clear of top power flags and side pin names.
+		fmt.Fprintf(b, `<rect x="%d" y="%d" width="%d" height="%d" rx="4" fill="#FEF3C7" stroke="none"/>`, bx+1, by+1, pc.w-2, icHeaderH-1)
+		fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#D97706" stroke-width="1" stroke-opacity="0.5"/>`, bx, by+icHeaderH, bx+pc.w, by+icHeaderH)
+		headerText := pc.inst.Ref
+		if pc.inst.Value != "" {
+			headerText = pc.inst.Ref + " · " + pc.inst.Value
+		}
+		fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0F172A">%s</text>`, cx, by+17, html.EscapeString(headerText))
 		for _, pp := range pc.pins {
 			switch pp.side {
 			case "left":
@@ -694,6 +1048,9 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 				fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, bx+pc.w, pp.pt.y, pp.pt.x, pp.pt.y)
 				fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="end" font-size="10" font-weight="600" fill="#0F172A">%s</text>`, bx+pc.w-6, pp.pt.y+3, html.EscapeString(pp.name))
 				fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="start" font-size="8.5" fill="#64748B">%s</text>`, bx+pc.w+3, pp.pt.y-3, html.EscapeString(pp.pinNum))
+			case "top":
+				fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, pp.pt.x, by, pp.pt.x, pp.pt.y)
+				fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="start" font-size="9" font-weight="600" fill="#475569">%s</text>`, pp.pt.x+4, by-6, html.EscapeString(pp.name))
 			case "bottom":
 				fmt.Fprintf(b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#0F172A" stroke-width="1.8"/>`, pp.pt.x, by+pc.h, pp.pt.x, pp.pt.y)
 				fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0F172A">%s</text>`, pp.pt.x, by+pc.h-6, html.EscapeString(pp.name))
@@ -701,6 +1058,7 @@ func drawSymbol(b *strings.Builder, pc *placedComp) {
 		}
 	}
 	b.WriteByte('\n')
+	return lblBox, hasLbl
 }
 
 func drawTopLabel(b *strings.Builder, x, y int, ref, val string) {
