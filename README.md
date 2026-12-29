@@ -149,3 +149,7 @@ Exit codes: `0` (ok), `1` (validation/ERC/simulation/DRC errors), `2` (usage or 
 - `pcb_export`
 - `pcb_mech`
 - `project_build`
+
+## License
+
+MIT — see [LICENSE](LICENSE).
